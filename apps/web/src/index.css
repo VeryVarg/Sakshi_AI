@@ -1,0 +1,101 @@
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1c2430;
+  --muted: #677285;
+  --border: #e2e6ec;
+  --accent: #1f6feb;
+  --accent-soft: #e7f0fe;
+  --ok: #1a7f37;
+  --ok-soft: #e6f4ea;
+  --bad: #c62828;
+  --bad-soft: #fdecea;
+  --warn-soft: #fff4dc;
+  --sakshi: #eef3fb;
+  --rider: #1f6feb;
+  --radius: 10px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: light dark;
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1317;
+    --surface: #171c22;
+    --text: #e6e9ee;
+    --muted: #8b95a5;
+    --border: #2a313a;
+    --accent: #4c8dff;
+    --accent-soft: #1a2a44;
+    --ok: #4ac26b;
+    --ok-soft: #15301f;
+    --bad: #ff6b6b;
+    --bad-soft: #3a1a1a;
+    --warn-soft: #3a2f12;
+    --sakshi: #1d2632;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+}
+
+h1, h2, h3 {
+  margin: 0 0 0.5rem;
+  line-height: 1.25;
+}
+h1 { font-size: 1.25rem; }
+h2 { font-size: 1.1rem; }
+h3 { font-size: 0.95rem; margin-top: 1.25rem; }
+
+p { margin: 0 0 0.75rem; }
+
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+
+button {
+  font: inherit;
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+button.rec { color: var(--bad); border-color: var(--bad); }
+
+input[type='text'], input:not([type]), input[inputmode] {
+  font: inherit;
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+pre {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  overflow: auto;
+  max-height: 420px;
+}

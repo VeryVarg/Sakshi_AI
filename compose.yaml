@@ -1,0 +1,42 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      API_PORT: "3000"
+      PUBLIC_BASE_URL: ${SAKSHI_PUBLIC_BASE_URL:-https://localhost}
+      DISPATCH_ENABLED: ${SAKSHI_DISPATCH_ENABLED:-false}
+      TTS_PREWARM: ${SAKSHI_TTS_PREWARM:-false}
+    ports:
+      - "127.0.0.1:${SAKSHI_API_PORT:-3300}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 6
+    restart: unless-stopped
+
+  console:
+    build:
+      context: .
+      target: console
+    environment:
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
+      VOICE_GATEWAY_KEY: ${VOICE_GATEWAY_KEY:?Set VOICE_GATEWAY_KEY in .env}
+    ports:
+      - "127.0.0.1:${SAKSHI_CONSOLE_PORT:-4173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --protocol http2 --url http://api:3000
+    profiles: [public]

@@ -1,0 +1,163 @@
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { Auth } from '../common/auth/auth.js';
+import { CallsService } from '../calls/calls.service.js';
+import { DispatcherService } from '../calls/dispatcher.service.js';
+import { MetricsService } from '../metrics/metrics.service.js';
+import { ChainDiagnosticsService } from '../diagnostics/chain-diagnostics.service.js';
+import { RidersService } from '../riders/riders.service.js';
+
+class ListRidersQuery {
+  @IsOptional()
+  @IsIn(['onboarding', 'active', 'paused', 'stopped'])
+  status?: string;
+}
+
+class ListCallsQuery {
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  dayKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  riderId?: string;
+
+  @IsOptional()
+  @IsIn(['daily', 'inbound'])
+  purpose?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  unreviewed?: boolean;
+}
+
+class ReviewDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+}
+
+class ChainCheckDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  utterance?: string;
+
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  leavingTime?: string;
+
+  @IsOptional()
+  @IsIn(['hinglish', 'english'])
+  language?: 'hinglish' | 'english';
+
+  @IsOptional()
+  @IsBoolean()
+  includeAudio?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  cityHint?: string;
+}
+
+class StatusDto {
+  @IsIn(['paused', 'stopped'])
+  status: 'paused' | 'stopped';
+
+  /** Who is making the change, for the consent ledger. */
+  @IsString()
+  @MaxLength(100)
+  actor: string;
+}
+
+/**
+ * Ops endpoints for the 30-rider pilot: manual review of every call (PRD §6
+ * G3), rider state, and the metrics that decide the kill bar. No rider-facing
+ * screens (PRD §6 non-goal).
+ */
+@Controller('admin')
+@Auth('admin')
+export class AdminController {
+  constructor(
+    private readonly riders: RidersService,
+    private readonly calls: CallsService,
+    private readonly metrics: MetricsService,
+    private readonly dispatcher: DispatcherService,
+    private readonly chain: ChainDiagnosticsService,
+  ) {}
+
+  @Get('riders')
+  listRiders(@Query() q: ListRidersQuery) {
+    return this.riders.list({ status: q.status });
+  }
+
+  @Get('riders/:id')
+  async getRider(@Param('id') id: string) {
+    const [rider, consent] = await Promise.all([this.riders.getById(id), this.riders.consentHistory(id)]);
+    return { rider, consent };
+  }
+
+  /** Pause or stop only; resuming needs the rider's own fresh consent on a call. */
+  @Post('riders/:id/status')
+  @HttpCode(204)
+  async setStatus(@Param('id') id: string, @Body() body: StatusDto) {
+    await this.riders.adminSetStatus(id, body.status, body.actor);
+  }
+
+  @Post('riders/:id/clear-flags')
+  @HttpCode(204)
+  async clearFlags(@Param('id') id: string) {
+    await this.riders.getById(id);
+    await this.riders.clearFlags(id);
+  }
+
+  /** Today's forecast, advice and script for this rider. Never dials. */
+  @Get('riders/:id/preview-daily')
+  async previewDaily(@Param('id') id: string) {
+    return this.calls.previewDaily(await this.riders.getById(id));
+  }
+
+  @Get('calls')
+  listCalls(@Query() q: ListCallsQuery) {
+    return this.calls.list(q);
+  }
+
+  @Get('calls/:id')
+  getCall(@Param('id') id: string) {
+    return this.calls.get(id);
+  }
+
+  @Patch('calls/:id/review')
+  @HttpCode(204)
+  async review(@Param('id') id: string, @Body() body: ReviewDto) {
+    await this.calls.markReviewed(id, body.note ?? null);
+  }
+
+  @Get('metrics')
+  getMetrics() {
+    return this.metrics.current();
+  }
+
+  /**
+   * End-to-end check of the live chain against real providers: rider voice →
+   * STT → understanding → MapmyIndia → Open-Meteo → decision → phrasing → TTS.
+   * Writes nothing and places no call.
+   */
+  @Post('diagnostics/chain')
+  @HttpCode(200)
+  chainCheck(@Body() body: ChainCheckDto) {
+    return this.chain.run(body);
+  }
+
+  /** Runs one dispatcher tick now (idempotent: never double-dials). */
+  @Post('dispatch/run')
+  @HttpCode(200)
+  runDispatch() {
+    return this.dispatcher.tick();
+  }
+}

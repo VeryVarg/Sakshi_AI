@@ -1,0 +1,190 @@
+import type { Forecast, HourlyPoint } from '../weather/forecast.types.js';
+import { decideAdvice, feltCondition } from './advice.engine.js';
+import { composeDailyScript } from '../script/daily-script.js';
+
+const DAY = '2026-12-01';
+
+function forecast(overrides: Record<number, Partial<HourlyPoint>> = {}, base: Partial<HourlyPoint> = {}): Forecast {
+  const hourly: HourlyPoint[] = Array.from({ length: 24 }, (_, h) => ({
+    time: `${DAY}T${String(h).padStart(2, '0')}:00`,
+    temperatureC: 26,
+    apparentTemperatureC: 26,
+    precipitationProbability: 5,
+    precipitationMm: 0,
+    weatherCode: 1,
+    ...base,
+    ...overrides[h],
+  }));
+  return {
+    source: 'open-meteo',
+    resolution: 'hourly',
+    fetchedAt: `${DAY}T02:00:00Z`,
+    latitude: 19.11,
+    longitude: 72.86,
+    current: { temperatureC: 26, precipitationMm: 0, weatherCode: 1, isDay: true },
+    hourly,
+    daily: [],
+  };
+}
+
+describe('decideAdvice', () => {
+  it('normal day: nothing to carry', () => {
+    const a = decideAdvice({ forecast: forecast(), dayKey: DAY, leavingTime: '08:30' });
+    expect(a.kind).toBe('clear');
+    expect(a.carryRaincoat).toBe(false);
+    expect(a.isNonTrivial).toBe(false);
+    expect(a.temperatureC).toBe(26);
+  });
+
+  it('rain at leaving: raincoat + sandals with window', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 9: { precipitationMm: 1.2, precipitationProbability: 70 }, 10: { precipitationMm: 0.8 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    expect(a.kind).toBe('rain_ride_out');
+    expect(a.rideOutRain).toMatchObject({ startHour: 9, endHour: 11, intensity: 'light' });
+    expect(a.suggestSandals).toBe(true);
+  });
+
+  it('evening only: 5-9 pm default window', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 18: { precipitationMm: 9, precipitationProbability: 90 }, 19: { precipitationMm: 4 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    expect(a.kind).toBe('rain_return');
+    expect(a.returnRain).toMatchObject({ startHour: 18, endHour: 20, intensity: 'heavy' });
+    expect(a.suggestSandals).toBe(false);
+  });
+
+  it('uses a volunteered return time instead of the default window', () => {
+    const f = forecast({ 15: { precipitationProbability: 80, precipitationMm: 3 } });
+    expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' }).kind).toBe('clear');
+    const a = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30', returnTime: '16:00' });
+    expect(a.kind).toBe('rain_return');
+    expect(a.usesRiderReturnTime).toBe(true);
+  });
+
+  it('ignores low-probability trace rain (lean cautious, not noisy)', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 9: { precipitationMm: 0.1, precipitationProbability: 20 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    expect(a.kind).toBe('clear');
+  });
+
+  it('warns on probability alone at the threshold', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 8: { precipitationProbability: 40 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    expect(a.kind).toBe('rain_ride_out');
+  });
+
+  it('cold morning: jacket', () => {
+    const a = decideAdvice({ forecast: forecast({}, { apparentTemperatureC: 9 }), dayKey: DAY, leavingTime: '07:30' });
+    expect(a.wearJacket).toBe('warm_jacket');
+    expect(a.isNonTrivial).toBe(true);
+  });
+
+  it('daily-only data gives a day-level warning', () => {
+    const f: Forecast = {
+      ...forecast(),
+      resolution: 'daily',
+      hourly: [],
+      daily: [{ date: DAY, rainLikely: true, maxTemperatureC: 30, minTemperatureC: 22 }],
+    };
+    expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' }).kind).toBe('rain_day_unknown_time');
+  });
+
+  it('no data for the day', () => {
+    const f: Forecast = { ...forecast(), hourly: [], daily: [] };
+    expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' }).kind).toBe('no_data');
+  });
+});
+
+describe('feltCondition', () => {
+  it('maps current conditions to a felt word', () => {
+    const f = forecast();
+    expect(feltCondition(f)).toBe('dhoop');
+    expect(feltCondition({ ...f, current: { ...f.current!, precipitationMm: 0.5 } })).toBe('baarish');
+    expect(feltCondition({ ...f, current: { ...f.current!, temperatureC: 36 } })).toBe('garmi');
+  });
+});
+
+describe('composeDailyScript', () => {
+  const clear = decideAdvice({ forecast: forecast(), dayKey: DAY, leavingTime: '08:30' });
+
+  it('normal day matches the PRD line and stays short', () => {
+    const s = composeDailyScript({
+      advice: clear,
+      language: 'hinglish',
+      answeredCallCount: 0,
+      apologizeForMissedCall: false,
+      askFeedback: false,
+    });
+    expect(s.opening).toBe('Hi, मैं साक्षी बोल रही हूँ।');
+    expect(s.body).toBe('आज कुछ लेने की ज़रूरत नहीं। 26 degree, बारिश नहीं। आराम से निकलिए।');
+    expect(s.closing).toBe('शुभ यात्रा!');
+    // ~2.5 words/s spoken Hinglish => under 15 s.
+    expect(s.fullText.split(' ').length).toBeLessThanOrEqual(30);
+  });
+
+  it('drops the intro after 4 answered calls', () => {
+    const s = composeDailyScript({
+      advice: clear,
+      language: 'hinglish',
+      answeredCallCount: 4,
+      apologizeForMissedCall: false,
+      askFeedback: false,
+    });
+    expect(s.opening).toBe('Hi.');
+  });
+
+  it('rain at leaving reads the window', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 9: { precipitationMm: 1 }, 10: { precipitationMm: 1 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    const s = composeDailyScript({
+      advice: a,
+      language: 'hinglish',
+      answeredCallCount: 5,
+      apologizeForMissedCall: 'yesterday',
+      askFeedback: true,
+    });
+    expect(s.body).toBe(
+      'आज raincoat ले लीजिए। सुबह 9 से 11 के बीच हल्की बारिश हो सकती है। जूते भीग सकते हैं, चप्पल बेहतर रहेगी।',
+    );
+    expect(s.opening).toContain('कल call नहीं कर पाई');
+    expect(s.feedbackQuestion).toBe('कल forecast में बारिश थी। भीगे तो नहीं?');
+  });
+
+  it('evening-only line', () => {
+    const a = decideAdvice({
+      forecast: forecast({ 18: { precipitationMm: 9 }, 19: { precipitationMm: 9 } }),
+      dayKey: DAY,
+      leavingTime: '08:30',
+    });
+    const s = composeDailyScript({
+      advice: a,
+      language: 'hinglish',
+      answeredCallCount: 5,
+      apologizeForMissedCall: false,
+      askFeedback: false,
+    });
+    expect(s.body).toBe('आज raincoat साथ रखिए। शाम 6 से 8 के बीच तेज़ बारिश हो सकती है। सुबह normal रहेगा।');
+  });
+
+  it('refuses to phrase a no-data day', () => {
+    const f: Forecast = { ...forecast(), hourly: [], daily: [] };
+    const a = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' });
+    expect(() =>
+      composeDailyScript({ advice: a, language: 'hinglish', answeredCallCount: 0, apologizeForMissedCall: false, askFeedback: false }),
+    ).toThrow();
+  });
+});

@@ -1,0 +1,23 @@
+{
+  "name": "sakshi",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/api",
+    "packages/*"
+  ],
+  "overrides": {
+    "undici": "6.29.1"
+  },
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@sakshi/web",
+    "build:web": "npm run build --workspace=@sakshi/web",
+    "dev:api": "npm run start:dev --workspace=@sakshi/api",
+    "build:api": "npm run build --workspace=@sakshi/api",
+    "start:api": "npm run start:prod --workspace=@sakshi/api",
+    "test:api": "npm run test --workspace=@sakshi/api && npm run test:e2e --workspace=@sakshi/api",
+    "lint:api": "npm run lint --workspace=@sakshi/api",
+    "check": "npm run lint:api && npm run test:api && npm run build:api"
+  }
+}

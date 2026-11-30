@@ -1,0 +1,27 @@
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+
+    location = /api/health {
+        proxy_pass http://api:3000/health;
+    }
+
+    location /api/admin/ {
+        proxy_set_header Authorization "Bearer ${ADMIN_API_KEY}";
+        proxy_pass http://api:3000/admin/;
+    }
+
+    location /api/voice/ {
+        proxy_set_header Authorization "Bearer ${VOICE_GATEWAY_KEY}";
+        proxy_pass http://api:3000/voice/;
+    }
+
+    location /api/ {
+        return 404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

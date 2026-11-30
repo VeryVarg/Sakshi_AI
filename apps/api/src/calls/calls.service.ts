@@ -1,0 +1,291 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
+import { decideAdvice } from '../advice/advice.engine.js';
+import { maskPhone } from '../common/phone.js';
+import { istNow, shiftDayKey } from '../common/time.js';
+import { classifyProviderOutcome } from '../riders/rider-state.js';
+import { RidersService } from '../riders/riders.service.js';
+import type { RiderDocument } from '../riders/schemas/rider.schema.js';
+import { SarvamService } from '../sarvam/sarvam.service.js';
+import { composeDailyScript } from '../script/daily-script.js';
+import { ScriptPhraser } from '../script/script-phraser.js';
+import { ExotelService, type ExotelStatusPayload } from '../telephony/exotel.service.js';
+import { ForecastService } from '../weather/forecast.service.js';
+import type { Forecast } from '../weather/forecast.types.js';
+import { CallLog, type CallLogDocument } from './call-log.schema.js';
+
+export type DispatchResult = 'dialed' | 'duplicate' | 'skipped_no_data' | 'dial_failed';
+
+const DUPLICATE_KEY = 11000;
+
+@Injectable()
+export class CallsService {
+  private readonly logger = new Logger(CallsService.name);
+
+  constructor(
+    @InjectModel(CallLog.name) private readonly logModel: Model<CallLog>,
+    private readonly riders: RidersService,
+    private readonly forecasts: ForecastService,
+    private readonly exotel: ExotelService,
+    private readonly tts: SarvamService,
+    private readonly phraser: ScriptPhraser,
+  ) {}
+
+  /**
+   * Places today's call for one rider. Exactly-once per rider and day: the
+   * unique (riderId, dayKey, purpose=daily) index makes a second attempt,
+   * from a restart or another instance, a no-op. No retries after a
+   * ring-out (PRD §7).
+   */
+  async dispatchDaily(rider: RiderDocument, now: Date = new Date()): Promise<DispatchResult> {
+    const { dayKey } = istNow(now);
+    const log = await this.claimDailyLog(rider, dayKey, now);
+    if (!log) return 'duplicate';
+    try {
+      return await this.runDispatch(rider, log, dayKey, now);
+    } catch (err) {
+      // Never leave the day stranded in 'pending': record why and flag it for review.
+      log.set({ status: 'dial_failed', error: err instanceof Error ? err.message.slice(0, 300) : 'dispatch error' });
+      await log.save().catch(() => undefined);
+      await this.riders.flag(rider._id, 'dispatch_error');
+      this.logger.error(`Dispatch error for ${maskPhone(rider.phone)}: ${err instanceof Error ? err.stack : err}`);
+      return 'dial_failed';
+    }
+  }
+
+  /**
+   * Creates today's log, or reclaims one left 'pending' for over 2 minutes by
+   * a crashed process (nothing was dialed yet in that state). A log past
+   * 'dialing' is never reclaimed, because the call may already have rung.
+   */
+  private async claimDailyLog(rider: RiderDocument, dayKey: string, now: Date): Promise<CallLogDocument | null> {
+    try {
+      return await this.logModel.create({
+        riderId: rider._id,
+        phone: rider.phone,
+        purpose: 'daily',
+        dayKey,
+        scheduledCallTime: rider.callTime,
+        language: rider.language,
+        status: 'pending',
+      });
+    } catch (err) {
+      if ((err as { code?: number }).code !== DUPLICATE_KEY) throw err;
+    }
+    return this.logModel
+      .findOneAndUpdate(
+        { riderId: rider._id, dayKey, purpose: 'daily', status: 'pending', updatedAt: { $lt: new Date(now.getTime() - 120_000) } },
+        { $set: { error: 'reclaimed after stalled dispatch' } },
+        { new: true },
+      )
+      .exec();
+  }
+
+  private apologyFor(rider: RiderDocument, dayKey: string): 'yesterday' | 'earlier' | false {
+    if (!rider.pendingApology) return false;
+    return rider.missedCallDayKey === shiftDayKey(dayKey, -1) ? 'yesterday' : 'earlier';
+  }
+
+  private async runDispatch(rider: RiderDocument, log: CallLogDocument, dayKey: string, now: Date): Promise<DispatchResult> {
+    const fetched = await this.forecasts.getForCall(rider.location!, now);
+    log.forecastAttempts = fetched.attempts;
+    const advice = fetched.ok
+      ? decideAdvice({ forecast: fetched.forecast, dayKey, leavingTime: rider.leavingTime!, returnTime: rider.returnTime })
+      : null;
+
+    if (!fetched.ok || !advice || advice.kind === 'no_data') {
+      // PRD: never guess. Skip silently, apologise on the next call, count a silent day.
+      log.status = 'skipped_no_data';
+      await log.save();
+      await this.riders.setPendingApology(rider._id, dayKey);
+      this.logger.warn(`Silent day for ${maskPhone(rider.phone)} (${fetched.attempts.join(', ')})`);
+      return 'skipped_no_data';
+    }
+
+    const yesterday = await this.logModel.findOne({ riderId: rider._id, dayKey: shiftDayKey(dayKey, -1), purpose: 'daily' }).exec();
+    if (yesterday?.advice && !yesterday.observedAdviceKind) {
+      yesterday.observedAdviceKind = this.observedKind(fetched.forecast, yesterday.dayKey, rider);
+      await yesterday.save();
+    }
+    const askFeedback = yesterday?.outcome === 'listened' && yesterday.advice?.carryRaincoat === true;
+
+    const script = await this.phraser.phrase(
+      composeDailyScript({
+        advice,
+        language: rider.language,
+        answeredCallCount: rider.answeredCallCount,
+        apologizeForMissedCall: this.apologyFor(rider, dayKey),
+        askFeedback,
+      }),
+      advice,
+      rider.language,
+    );
+
+    log.set({
+      advice,
+      script,
+      forecastSource: fetched.forecast.source,
+      weatherSnapshot: this.snapshot(fetched.forecast, dayKey, rider),
+      status: 'dialing',
+    });
+    await log.save();
+
+    // Pre-render audio so the rider hears Sakshi right after "hello". Best effort.
+    await Promise.allSettled(
+      [script.opening, script.body, script.feedbackQuestion, script.closing, script.fullText]
+        .filter((t): t is string => Boolean(t))
+        .map((t) => this.tts.synthesize(t, rider.language)),
+    );
+
+    try {
+      const sid = await this.exotel.initiateOutboundCall({ to: rider.phone, customField: log.id });
+      log.set({ status: 'dialed', providerCallSid: sid, dialedAt: new Date() });
+      await log.save();
+      // The apology flag is cleared only once the rider actually answers (rider-state).
+      return 'dialed';
+    } catch (err) {
+      // Our failure, not the rider's: not a ring-out, not retried.
+      log.set({ status: 'dial_failed', error: err instanceof Error ? err.message.slice(0, 300) : 'dial failed' });
+      await log.save();
+      await this.riders.flag(rider._id, 'dial_failed');
+      return 'dial_failed';
+    }
+  }
+
+  /** Today's advice and script for a rider, without dialing or writing anything (testing/ops). */
+  async previewDaily(rider: RiderDocument, now: Date = new Date()) {
+    if (!rider.location || !rider.leavingTime) return { ok: false as const, reason: 'Rider has not finished set-up' };
+    const { dayKey } = istNow(now);
+    const fetched = await this.forecasts.getForCall(rider.location, now);
+    if (!fetched.ok) return { ok: false as const, reason: 'No forecast data: this would be a silent day', attempts: fetched.attempts };
+    const advice = decideAdvice({ forecast: fetched.forecast, dayKey, leavingTime: rider.leavingTime, returnTime: rider.returnTime });
+    if (advice.kind === 'no_data') return { ok: false as const, reason: 'No forecast for today: silent day' };
+    const script = await this.phraser.phrase(
+      composeDailyScript({
+        advice,
+        language: rider.language,
+        answeredCallCount: rider.answeredCallCount,
+        apologizeForMissedCall: this.apologyFor(rider, dayKey),
+        askFeedback: false,
+      }),
+      advice,
+      rider.language,
+    );
+    return { ok: true as const, dayKey, forecastSource: fetched.forecast.source, advice, script, weather: this.snapshot(fetched.forecast, dayKey, rider) };
+  }
+
+  /** What yesterday's weather actually did in the rider's windows, per the provider. */
+  private observedKind(forecast: Forecast, dayKey: string, rider: RiderDocument): string | null {
+    const hasDay = forecast.hourly.some((p) => p.time.startsWith(dayKey));
+    if (!hasDay) return null;
+    // Observed = rain actually recorded, not probability.
+    const observed: Forecast = {
+      ...forecast,
+      hourly: forecast.hourly.map((p) => ({ ...p, precipitationProbability: null })),
+    };
+    return decideAdvice({ forecast: observed, dayKey, leavingTime: rider.leavingTime!, returnTime: rider.returnTime }).kind;
+  }
+
+  private snapshot(forecast: Forecast, dayKey: string, rider: RiderDocument) {
+    const day = forecast.hourly.filter((p) => p.time.startsWith(dayKey));
+    return {
+      city: rider.location?.city ?? null,
+      cellLat: forecast.latitude,
+      cellLon: forecast.longitude,
+      fetchedAt: forecast.fetchedAt,
+      totalRainMm: Math.round(day.reduce((sum, p) => sum + p.precipitationMm, 0) * 10) / 10,
+      maxRainProbabilityPct: Math.max(0, ...day.map((p) => p.precipitationProbability ?? 0)),
+      minFeelsLikeC: day.length ? Math.min(...day.map((p) => p.apparentTemperatureC)) : null,
+      maxFeelsLikeC: day.length ? Math.max(...day.map((p) => p.apparentTemperatureC)) : null,
+    };
+  }
+
+  /**
+   * Exotel terminal status callback. Idempotent: the first terminal event
+   * sets the outcome and updates the rider; repeats are ignored.
+   */
+  async handleProviderStatus(payload: ExotelStatusPayload): Promise<void> {
+    const byId = payload.CustomField && Types.ObjectId.isValid(payload.CustomField) ? { _id: payload.CustomField } : null;
+    const filter = byId ?? (payload.CallSid ? { providerCallSid: payload.CallSid } : null);
+    if (!filter) return;
+    const existing = await this.logModel.findOne(filter).exec();
+    if (!existing || existing.purpose !== 'daily') return;
+
+    const talk = ExotelService.talkSeconds(payload);
+    const outcome = existing.noHello ? 'no_hello' : classifyProviderOutcome(String(payload.Status ?? ''), talk);
+
+    const updated = await this.logModel
+      .findOneAndUpdate(
+        { _id: existing._id, outcome: null },
+        {
+          $set: {
+            outcome,
+            providerStatus: String(payload.Status ?? ''),
+            talkSeconds: talk,
+            endedAt: new Date(),
+            status: 'completed',
+            ...(payload.CallSid && !existing.providerCallSid ? { providerCallSid: payload.CallSid } : {}),
+          },
+        },
+        { new: true },
+      )
+      .exec();
+    if (!updated || !updated.riderId) return;
+    await this.riders.applyOutcome(updated.riderId, outcome);
+  }
+
+  // ------------------------------------------------------------- admin / ops
+
+  list(filter: { dayKey?: string; riderId?: string; unreviewed?: boolean; purpose?: string }) {
+    const q: Record<string, unknown> = {};
+    if (filter.dayKey) q.dayKey = filter.dayKey;
+    if (filter.purpose) q.purpose = filter.purpose;
+    if (filter.riderId && Types.ObjectId.isValid(filter.riderId)) q.riderId = new Types.ObjectId(filter.riderId);
+    if (filter.unreviewed) q.reviewed = false;
+    return this.logModel.find(q).sort({ createdAt: -1 }).limit(500).lean().exec();
+  }
+
+  async get(id: string) {
+    const log = Types.ObjectId.isValid(id) ? await this.logModel.findById(id).lean().exec() : null;
+    if (!log) throw new NotFoundException('Call not found');
+    return log;
+  }
+
+  async markReviewed(id: string, note: string | null) {
+    const res = await this.logModel.updateOne({ _id: id }, { $set: { reviewed: true, reviewNote: note } }).exec();
+    if (res.matchedCount === 0) throw new NotFoundException('Call not found');
+  }
+
+  /** All logs, for metrics. 30 riders × 30 days is small enough to load. */
+  allForMetrics() {
+    return this.logModel
+      .find({}, { transcript: 1, riderId: 1, purpose: 1, dayKey: 1, status: 1, outcome: 1, advice: 1, feedbackOnPreviousDay: 1, observedAdviceKind: 1, scheduledCallTime: 1, session: 1 })
+      .lean()
+      .exec();
+  }
+
+  findByProviderSid(callSid: string) {
+    return this.logModel.findOne({ providerCallSid: callSid }).exec();
+  }
+
+  findById(id: string) {
+    return Types.ObjectId.isValid(id) ? this.logModel.findById(id).exec() : Promise.resolve(null);
+  }
+
+  createInbound(phone: string, riderId: Types.ObjectId | null, callSid: string) {
+    return this.logModel.create({
+      riderId,
+      phone,
+      purpose: 'inbound',
+      dayKey: istNow().dayKey,
+      status: 'answered',
+      providerCallSid: callSid,
+      dialedAt: new Date(),
+    });
+  }
+
+  async markAnswered(id: string) {
+    await this.logModel.updateOne({ _id: id, status: 'dialed' }, { $set: { status: 'answered' } }).exec();
+  }
+}
