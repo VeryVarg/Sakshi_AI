@@ -5,6 +5,7 @@ import { maskPhone } from '../common/phone.js';
 import { firstCallInstant } from '../common/schedule.js';
 import { istNow, toMinuteOfDay } from '../common/time.js';
 import type { CallOutcome } from '../calls/call-log.schema.js';
+import { SchedulesService } from '../schedules/schedules.service.js';
 import { applyCallOutcome } from './rider-state.js';
 import { ConsentRecord, type ConsentAction } from './schemas/consent.schema.js';
 import { Rider, type RiderDocument, type RiderLocation, type RiderLanguage, type RiderStatus } from './schemas/rider.schema.js';
@@ -26,6 +27,7 @@ export class RidersService {
   constructor(
     @InjectModel(Rider.name) private readonly riderModel: Model<Rider>,
     @InjectModel(ConsentRecord.name) private readonly consentModel: Model<ConsentRecord>,
+    private readonly schedules: SchedulesService,
   ) {}
 
   findByPhone(phone: string): Promise<RiderDocument | null> {
@@ -66,12 +68,14 @@ export class RidersService {
     if (rider.language !== language) {
       rider.language = language;
       await rider.save();
+      await this.schedules.trySyncFromRider(rider);
     }
   }
 
   async setLocation(rider: RiderDocument, location: RiderLocation) {
     rider.location = location;
     await rider.save();
+    await this.schedules.trySyncFromRider(rider);
   }
 
   async setCallTime(rider: RiderDocument, callTime: string) {
@@ -79,11 +83,13 @@ export class RidersService {
     rider.callMinuteOfDay = toMinuteOfDay(callTime);
     rider.callsNotBefore = firstCallInstant(rider.activeDays, callTime, new Date());
     await rider.save();
+    await this.schedules.trySyncFromRider(rider);
   }
 
   async setReturnTime(rider: RiderDocument, returnTime: string) {
     rider.returnTime = returnTime;
     await rider.save();
+    await this.schedules.trySyncFromRider(rider);
   }
 
   /** Activates calls after an explicit "yes" (PRD §8 step 6) and records consent. */
@@ -109,7 +115,8 @@ export class RidersService {
       rider.sawValueOnFirstCall = evidence.valueDelivered ?? null;
     }
     await rider.save();
-    await this.recordConsent(rider, action, evidence, schedule.callTime, schedule.activeDays);
+    const consent = await this.recordConsent(rider, action, evidence, schedule.callTime, schedule.activeDays);
+    await this.schedules.trySyncFromRider(rider, { id: consent._id, at: now });
     this.logger.log(`Rider ${maskPhone(rider.phone)} ${action} at ${schedule.callTime}`);
   }
 
@@ -121,12 +128,14 @@ export class RidersService {
     await this.riderModel.updateOne({ _id: rider._id }, { $set: { status: 'stopped', pauseReason: null, optedOutAt } }).exec();
     Object.assign(rider, { status: 'stopped', pauseReason: null, optedOutAt });
     await this.recordConsent(rider, 'opt_out', evidence, null, []);
+    await this.schedules.trySyncFromRider(rider);
     this.logger.log(`Rider ${maskPhone(rider.phone)} opted out`);
   }
 
   async pauseByRider(rider: RiderDocument) {
     await this.riderModel.updateOne({ _id: rider._id }, { $set: { status: 'paused', pauseReason: 'rider_request' } }).exec();
     Object.assign(rider, { status: 'paused', pauseReason: 'rider_request' });
+    await this.schedules.trySyncFromRider(rider);
   }
 
   async flag(riderId: Types.ObjectId | string, reason: string) {
@@ -154,6 +163,7 @@ export class RidersService {
       }
       try {
         await rider.save();
+        if (autoPaused) await this.schedules.trySyncFromRider(rider);
         if (autoPaused) this.logger.warn(`Rider ${maskPhone(rider.phone)} auto-paused after ring-outs`);
         return;
       } catch (err) {
@@ -170,7 +180,7 @@ export class RidersService {
     callTime: string | null,
     activeDays: number[],
   ) {
-    await this.consentModel.create({
+    return this.consentModel.create({
       riderId: rider._id,
       phone: rider.phone,
       action,
@@ -199,6 +209,7 @@ export class RidersService {
       rider.status = 'paused';
       rider.pauseReason = 'rider_request';
       await rider.save();
+      await this.schedules.trySyncFromRider(rider);
     }
   }
 }

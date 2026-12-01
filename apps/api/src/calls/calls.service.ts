@@ -8,6 +8,8 @@ import { classifyProviderOutcome } from '../riders/rider-state.js';
 import { RidersService } from '../riders/riders.service.js';
 import type { RiderDocument } from '../riders/schemas/rider.schema.js';
 import { SarvamService } from '../sarvam/sarvam.service.js';
+import { ConversationsService } from '../conversation/conversations.service.js';
+import { SchedulesService } from '../schedules/schedules.service.js';
 import { composeDailyScript } from '../script/daily-script.js';
 import { ScriptPhraser } from '../script/script-phraser.js';
 import { ExotelService, type ExotelStatusPayload } from '../telephony/exotel.service.js';
@@ -30,6 +32,8 @@ export class CallsService {
     private readonly exotel: ExotelService,
     private readonly tts: SarvamService,
     private readonly phraser: ScriptPhraser,
+    private readonly schedules: SchedulesService,
+    private readonly conversations: ConversationsService,
   ) {}
 
   /**
@@ -42,6 +46,8 @@ export class CallsService {
     const { dayKey } = istNow(now);
     const log = await this.claimDailyLog(rider, dayKey, now);
     if (!log) return 'duplicate';
+    // Today's slot is taken: move the schedule's nextCallAt to the next call day.
+    await this.schedules.markDispatched(rider._id, log._id, dayKey, now);
     try {
       return await this.runDispatch(rider, log, dayKey, now);
     } catch (err) {
@@ -231,7 +237,9 @@ export class CallsService {
         { new: true },
       )
       .exec();
-    if (!updated || !updated.riderId) return;
+    if (!updated) return;
+    await this.conversations.markEnded(updated._id, updated.endedAt ?? new Date());
+    if (!updated.riderId) return;
     await this.riders.applyOutcome(updated.riderId, outcome);
   }
 

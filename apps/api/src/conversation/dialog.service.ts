@@ -12,6 +12,7 @@ import { ForecastService } from '../weather/forecast.service.js';
 import { ConfigService } from '@nestjs/config';
 import { DialogEngine, hydrateSession, inboundMode, newSession, type DialogPorts, type DialogReply, type Session } from './dialog.engine.js';
 import { NluService } from './nlu.service.js';
+import { ConversationsService } from './conversations.service.js';
 import { describeDays } from './hinglish.js';
 import { ConnectionWarmer, LOCATION_TURN_ORIGINS } from '../common/connection-warmer.js';
 import type { VoiceTurnDto } from './voice-turn.dto.js';
@@ -32,6 +33,7 @@ export class DialogService {
     private readonly geo: GeocodingService,
     private readonly forecasts: ForecastService,
     private readonly warmer: ConnectionWarmer,
+    private readonly conversations: ConversationsService,
   ) {
     this.pilotCity = config.get<string>('PILOT_CITY') || null;
   }
@@ -47,13 +49,24 @@ export class DialogService {
     if (!phone) throw new BadRequestException('Unrecognised caller number');
 
     const { log, rider } = dto.direction === 'outbound' ? await this.loadOutbound(dto) : await this.loadInbound(dto, phone);
+    // Everything pushed to the transcript from here on is this turn's part of the conversation.
+    const turnStart = log.transcript.length;
 
     if (dto.event === 'no_hello') {
       // PRD §8: no "hello" after "Hello?" → end and count as a ring-out (applied on the status callback).
       log.noHello = true;
       log.transcript.push({ role: 'event', text: 'no_hello', at: new Date(), processingMs: null });
       await log.save();
-      return { reply: { say: [], next: 'hangup', listenMs: 0 }, language: rider?.language ?? 'hinglish' };
+      const language = rider?.language ?? 'hinglish';
+      await this.conversations.recordTurn(log, {
+        callSid: dto.callSid,
+        direction: dto.direction,
+        language,
+        dialogState: (log.session as { state?: string } | null)?.state ?? null,
+        messages: log.transcript.slice(turnStart),
+        ended: true,
+      });
+      return { reply: { say: [], next: 'hangup', listenMs: 0 }, language };
     }
 
     const session: Session = hydrateSession(
@@ -86,6 +99,14 @@ export class DialogService {
     }
     log.markModified('session');
     await log.save();
+    await this.conversations.recordTurn(log, {
+      callSid: dto.callSid,
+      direction: dto.direction,
+      language: engine.session.language,
+      dialogState: engine.session.state,
+      messages: log.transcript.slice(turnStart),
+      ended: reply.next === 'hangup' || dto.event === 'hangup',
+    });
 
     // The next rider turn will hit the LLM, MapmyIndia and Open-Meteo: keep those connections warm.
     if (reply.next === 'listen' && ['ask_location', 'confirm_location', 'ask_new_location', 'confirm_new_location'].includes(engine.session.state)) {

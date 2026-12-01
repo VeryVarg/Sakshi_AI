@@ -68,6 +68,8 @@ describe('Sakshi API (e2e, no database)', () => {
     const { ConsentRecord } = await import('../src/riders/schemas/consent.schema.js');
     const { CallLog } = await import('../src/calls/call-log.schema.js');
     const { ForecastCache } = await import('../src/weather/forecast-cache.schema.js');
+    const { Schedule } = await import('../src/schedules/schedule.schema.js');
+    const { Conversation } = await import('../src/conversation/conversation.schema.js');
 
     const moduleRef = await Test.createTestingModule({
       imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true })],
@@ -78,7 +80,7 @@ describe('Sakshi API (e2e, no database)', () => {
         { provide: SarvamService, useValue: { synthesize: async () => Buffer.from(''), transcribe: async () => ({ text: '', languageCode: null, ms: 0 }), prewarm: async () => 0, isCached: () => false, voice: {} } },
         { provide: GeocodingService, useValue: { geocode: async () => null } },
         { provide: getConnectionToken(), useValue: { db: { admin: () => ({ ping: async () => ({}) }) } } },
-        ...[Rider, ConsentRecord, CallLog, ForecastCache].map((m) => ({ provide: getModelToken(m.name), useValue: emptyModel() })),
+        ...[Rider, ConsentRecord, CallLog, ForecastCache, Schedule, Conversation].map((m) => ({ provide: getModelToken(m.name), useValue: emptyModel() })),
       ],
     }).compile();
 

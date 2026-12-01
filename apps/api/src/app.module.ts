@@ -12,6 +12,8 @@ import { CallsService } from './calls/calls.service.js';
 import { DispatcherService } from './calls/dispatcher.service.js';
 import { AuthGuard } from './common/auth/auth.js';
 import { validateEnv } from './config/env.validation.js';
+import { Conversation, ConversationSchema } from './conversation/conversation.schema.js';
+import { ConversationsService } from './conversation/conversations.service.js';
 import { DialogService } from './conversation/dialog.service.js';
 import { NluService } from './conversation/nlu.service.js';
 import { VoiceController } from './conversation/voice.controller.js';
@@ -26,6 +28,8 @@ import { RidersService } from './riders/riders.service.js';
 import { ConsentRecord, ConsentRecordSchema } from './riders/schemas/consent.schema.js';
 import { Rider, RiderSchema } from './riders/schemas/rider.schema.js';
 import { SarvamModule } from './sarvam/sarvam.module.js';
+import { Schedule, ScheduleSchema } from './schedules/schedule.schema.js';
+import { SchedulesService } from './schedules/schedules.service.js';
 import { ExotelStreamGateway } from './telephony/exotel-stream.gateway.js';
 import { ExotelService } from './telephony/exotel.service.js';
 import { TelephonyController } from './telephony/telephony.controller.js';
@@ -39,6 +43,8 @@ export const APP_PROVIDERS = [
   { provide: APP_GUARD, useClass: AuthGuard },
   AppService,
   RidersService,
+  SchedulesService,
+  ConversationsService,
   CallsService,
   DispatcherService,
   ExotelService,
@@ -77,6 +83,8 @@ export const APP_PROVIDERS = [
       { name: ConsentRecord.name, schema: ConsentRecordSchema },
       { name: CallLog.name, schema: CallLogSchema },
       { name: ForecastCache.name, schema: ForecastCacheSchema },
+      { name: Schedule.name, schema: ScheduleSchema },
+      { name: Conversation.name, schema: ConversationSchema },
     ]),
     LlmModule,
     SarvamModule,

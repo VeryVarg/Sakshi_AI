@@ -7,6 +7,8 @@ import { DispatcherService } from '../calls/dispatcher.service.js';
 import { MetricsService } from '../metrics/metrics.service.js';
 import { ChainDiagnosticsService } from '../diagnostics/chain-diagnostics.service.js';
 import { RidersService } from '../riders/riders.service.js';
+import { SchedulesService } from '../schedules/schedules.service.js';
+import { ConversationsService } from '../conversation/conversations.service.js';
 
 class ListRidersQuery {
   @IsOptional()
@@ -32,6 +34,23 @@ class ListCallsQuery {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   unreviewed?: boolean;
+}
+
+class ListSchedulesQuery {
+  @IsOptional()
+  @IsIn(['pending_consent', 'active', 'paused', 'stopped'])
+  status?: string;
+}
+
+class ListConversationsQuery {
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  riderId?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  dayKey?: string;
 }
 
 class ReviewDto {
@@ -89,6 +108,8 @@ export class AdminController {
     private readonly metrics: MetricsService,
     private readonly dispatcher: DispatcherService,
     private readonly chain: ChainDiagnosticsService,
+    private readonly schedules: SchedulesService,
+    private readonly conversations: ConversationsService,
   ) {}
 
   @Get('riders')
@@ -98,8 +119,13 @@ export class AdminController {
 
   @Get('riders/:id')
   async getRider(@Param('id') id: string) {
-    const [rider, consent] = await Promise.all([this.riders.getById(id), this.riders.consentHistory(id)]);
-    return { rider, consent };
+    const rider = await this.riders.getById(id);
+    const [consent, schedule, conversations] = await Promise.all([
+      this.riders.consentHistory(id),
+      this.schedules.findByRider(rider._id),
+      this.conversations.list({ riderId: id }),
+    ]);
+    return { rider, consent, schedule, conversations };
   }
 
   /** Pause or stop only; resuming needs the rider's own fresh consent on a call. */
@@ -120,6 +146,22 @@ export class AdminController {
   @Get('riders/:id/preview-daily')
   async previewDaily(@Param('id') id: string) {
     return this.calls.previewDaily(await this.riders.getById(id));
+  }
+
+  /** Outbound-call schedules, soonest nextCallAt first. */
+  @Get('schedules')
+  listSchedules(@Query() q: ListSchedulesQuery) {
+    return this.schedules.list({ status: q.status });
+  }
+
+  @Get('conversations')
+  listConversations(@Query() q: ListConversationsQuery) {
+    return this.conversations.list(q);
+  }
+
+  @Get('calls/:id/conversation')
+  getConversation(@Param('id') id: string) {
+    return this.conversations.findByCallLog(id);
   }
 
   @Get('calls')

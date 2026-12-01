@@ -37,6 +37,25 @@ service and plays 8 kHz Sarvam TTS back on the Voicebot stream.
   question Sakshi asked and the rider's exact words. Only the rider can turn calls
   back on, by calling in. Admins can pause or stop, never start.
 
+## MongoDB collections
+
+| Collection | One document per | Written when |
+| --- | --- | --- |
+| `riders` | phone number | profile, location, schedule and call state change |
+| `schedules` | rider with a call time | every schedule change on the rider (opt-in, new time, pause, stop, ring-out auto-pause), plus after each dispatch. `nextCallAt` is the exact next call instant, indexed with `status` for the outbound scheduler |
+| `conversations` | call that reached the dialog | every turn, appended as it happens: rider words (verbatim ASR), Sakshi's lines, call events |
+| `call_logs` | call | dispatch, provider status, review. Forecast, advice, script and outcome |
+| `consent_records` | consent action | opt-in, resume, opt-out (append-only) |
+| `forecast_cache` | forecast grid cell | forecast fetch |
+
+`schedules` and `conversations` backfill themselves from `riders` and `call_logs`
+on boot. `users`, `journeys` and `feedbacks` come from the earlier prototype
+and are no longer used.
+
+Admin reads: `GET /admin/schedules`, `GET /admin/conversations?riderId=`,
+`GET /admin/calls/:id/conversation`, and `GET /admin/riders/:id`, which now
+includes the rider's schedule and conversations.
+
 ## The live chain (measured Nov 30 2026, from India)
 
 ```
