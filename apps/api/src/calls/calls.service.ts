@@ -1,7 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { decideAdvice } from '../advice/advice.engine.js';
+import { UpstreamError } from '../common/http.js';
 import { maskPhone } from '../common/phone.js';
 import { istNow, shiftDayKey } from '../common/time.js';
 import { classifyProviderOutcome } from '../riders/rider-state.js';
@@ -151,12 +152,49 @@ export class CallsService {
       // The apology flag is cleared only once the rider actually answers (rider-state).
       return 'dialed';
     } catch (err) {
-      // Our failure, not the rider's: not a ring-out, not retried.
-      log.set({ status: 'dial_failed', error: err instanceof Error ? err.message.slice(0, 300) : 'dial failed' });
+      // Our failure, not the rider's: not a ring-out, not retried automatically.
+      log.set({ status: 'dial_failed', error: dialError(err) });
       await log.save();
       await this.riders.flag(rider._id, 'dial_failed');
       return 'dial_failed';
     }
+  }
+
+  /**
+   * Places today's daily call right now, outside the schedule (ops test, or a
+   * retry after our own failure such as a provider error). Reuses today's
+   * daily log when it ended without ringing the rider (dial_failed or
+   * skipped_no_data); refuses when today's call already rang, so a rider is
+   * never called twice in a day.
+   */
+  async callNow(rider: RiderDocument, now: Date = new Date()): Promise<{ result: DispatchResult | 'already_called'; callLogId: string | null; error: string | null }> {
+    if (rider.status !== 'active') throw new ConflictException(`Rider is ${rider.status}; only active riders with consent can be called`);
+    if (!rider.location || !rider.leavingTime) throw new ConflictException('Rider has not finished set-up');
+    const { dayKey } = istNow(now);
+    const reclaimed = await this.logModel
+      .findOneAndUpdate(
+        { riderId: rider._id, dayKey, purpose: 'daily', status: { $in: ['dial_failed', 'skipped_no_data'] } },
+        { $set: { status: 'pending', error: null, providerCallSid: null, dialedAt: null } },
+        { returnDocument: 'after' },
+      )
+      .exec();
+    let result: DispatchResult;
+    let log: CallLogDocument | null = reclaimed;
+    if (reclaimed) {
+      await this.schedules.markDispatched(rider._id, reclaimed._id, dayKey, now);
+      try {
+        result = await this.runDispatch(rider, reclaimed, dayKey, now);
+      } catch (err) {
+        reclaimed.set({ status: 'dial_failed', error: dialError(err) });
+        await reclaimed.save().catch(() => undefined);
+        result = 'dial_failed';
+      }
+    } else {
+      result = await this.dispatchDaily(rider, now);
+      log = await this.logModel.findOne({ riderId: rider._id, dayKey, purpose: 'daily' }).exec();
+      if (result === 'duplicate') return { result: 'already_called', callLogId: log?.id ?? null, error: null };
+    }
+    return { result, callLogId: log?.id ?? null, error: log?.error ?? null };
   }
 
   /** Today's advice and script for a rider, without dialing or writing anything (testing/ops). */
@@ -296,4 +334,18 @@ export class CallsService {
   async markAnswered(id: string) {
     await this.logModel.updateOne({ _id: id, status: 'dialed' }, { $set: { status: 'answered' } }).exec();
   }
+}
+
+/** A dial error for the call log, with the provider's own reason (e.g. Exotel KYC) when there is one. */
+function dialError(err: unknown): string {
+  if (err instanceof UpstreamError) {
+    let reason = '';
+    try {
+      reason = (JSON.parse(err.bodySnippet) as { RestException?: { Message?: string } }).RestException?.Message ?? '';
+    } catch {
+      reason = err.bodySnippet;
+    }
+    return `${err.message}${reason ? `: ${reason}` : ''}`.slice(0, 300);
+  }
+  return err instanceof Error ? err.message.slice(0, 300) : 'dial failed';
 }

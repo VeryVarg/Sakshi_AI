@@ -142,6 +142,16 @@ export class AdminController {
     await this.riders.clearFlags(id);
   }
 
+  /**
+   * Places today's daily call now (rings the rider). For testing and for a
+   * retry after our own failure; refuses if today's call already rang.
+   */
+  @Post('riders/:id/call-now')
+  @HttpCode(200)
+  async callNow(@Param('id') id: string) {
+    return this.calls.callNow(await this.riders.getById(id));
+  }
+
   /** Today's forecast, advice and script for this rider. Never dials. */
   @Get('riders/:id/preview-daily')
   async previewDaily(@Param('id') id: string) {

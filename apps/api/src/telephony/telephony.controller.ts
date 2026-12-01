@@ -39,7 +39,8 @@ export class TelephonyController {
     url.password = password;
     if (typeof callSid === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(callSid)) url.searchParams.set('callSid', callSid);
     if (direction === 'incoming') url.searchParams.set('direction', 'inbound');
-    if (direction === 'outbound-dial') url.searchParams.set('direction', 'outbound');
+    // Calls placed through the Calls/connect API (daily calls) report outbound-api.
+    if (direction === 'outbound-dial' || direction === 'outbound-api') url.searchParams.set('direction', 'outbound');
     return { url: url.href };
   }
 

@@ -87,11 +87,11 @@ export class ExotelVoiceSession {
   audio(pcm: Buffer) {
     if (this.phase === 'closed') return;
     if (!this.readyForAudio) {
-      if (this.bufferedAudio.length + pcm.length > START_BUFFER_BYTES) {
-        this.fail('Exotel audio arrived before recognition was ready');
-        return;
-      }
-      this.bufferedAudio = Buffer.concat([this.bufferedAudio, pcm]);
+      // Speech recognition can take a few seconds to open. Keep only the most
+      // recent audio (where the rider's "hello" is) instead of dropping the
+      // call; the 8 s "did not start" timer is the hard limit.
+      const joined = Buffer.concat([this.bufferedAudio, pcm]);
+      this.bufferedAudio = joined.length > START_BUFFER_BYTES ? joined.subarray(joined.length - START_BUFFER_BYTES) : joined;
       return;
     }
     for (let offset = 0; offset < pcm.length; offset += ASR_CHUNK_BYTES) {

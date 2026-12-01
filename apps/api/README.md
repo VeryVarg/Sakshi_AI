@@ -135,6 +135,13 @@ for the whole lookup. Calls keep working; neighbourhood accuracy drops.
    endpoint and includes the Exotel call ID and direction when available.
 3. Assign the flow to the inbound Exophone and use that flow's `EXOTEL_APP_ID`
    for scheduled calls. Test a real inbound call before enabling dispatch.
+4. Complete Exotel KYC. Until it is approved, every outbound call (the daily
+   calls) fails with `403 "Your account is not yet KYC compliant"`; inbound
+   calls still work. The reason is saved in the call log's `error`.
+5. Test a daily call without waiting for the schedule:
+   `POST /admin/riders/:id/call-now` places today's call at once. It retries
+   today's call after our own failure (`dial_failed`, `skipped_no_data`) and
+   refuses if today's call already rang.
 
 ### Status and playback callbacks
 

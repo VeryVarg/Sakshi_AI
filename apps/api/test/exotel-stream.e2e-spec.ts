@@ -252,4 +252,46 @@ describe('Exotel Sakshi dialog', () => {
       await app.close();
     }
   });
+
+  it('keeps the call when recognition opens late: buffers the latest 3 s of caller audio instead of hanging up', async () => {
+    const stt = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN, bufferedAmount: 0, send: vi.fn(), close: vi.fn() });
+    const turnWithLanguage = vi.fn(() => Promise.resolve({ reply: { say: [], next: 'listen', listenMs: 5000 }, language: 'hinglish' }));
+    const sttOpened = Promise.withResolvers<void>();
+    const fixture = await Test.createTestingModule({ providers: [
+      ExotelStreamGateway,
+      { provide: ConfigService, useValue: new ConfigService({ EXOTEL_STREAM_PASSWORD: PASSWORD, EXOTEL_ACCOUNT_SID: ACCOUNT_SID, EXOTEL_STREAM_MODE: 'dialog' }) },
+      { provide: CallsService, useValue: { findByProviderSid: vi.fn().mockResolvedValue(null) } },
+      { provide: DialogService, useValue: { turnWithLanguage } },
+      { provide: SarvamService, useValue: { openRealtimeStt: () => { sttOpened.resolve(); return stt; }, synthesize: vi.fn() } },
+    ] }).compile();
+    const app = fixture.createNestApplication();
+    await app.listen(0, '127.0.0.1');
+    const address = (app.getHttpServer() as Server).address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}${STREAM_PATH}`, { headers: { Authorization: AUTH } });
+    let closedEarly = false;
+    socket.once('close', () => { closedEarly = true; });
+    try {
+      await once(socket, 'open');
+      start(socket);
+      await sttOpened.promise;
+      // 4 s of caller audio (40 × 100 ms frames) before Sarvam says session.begin.
+      for (let i = 0; i < 40; i++) media(socket, Buffer.alloc(1600, i).toString('base64'));
+      await new Promise((r) => setTimeout(r, 150));
+      expect(closedEarly).toBe(false);
+
+      stt.emit('message', Buffer.from(JSON.stringify({ event: 'session.begin' })), false);
+      await vi.waitFor(() => expect(turnWithLanguage).toHaveBeenCalled());
+      await vi.waitFor(() => expect(stt.send.mock.calls.length).toBeGreaterThanOrEqual(30));
+      const sent = stt.send.mock.calls.map(([wire]) => JSON.parse(wire as string) as { event: string; audio?: string }).filter((m) => m.event === 'audio_input');
+      // Only the newest 3 s survive: frames 10..39, in order.
+      expect(sent).toHaveLength(30);
+      expect(Buffer.from(sent[0].audio!, 'base64')[0]).toBe(10);
+      expect(Buffer.from(sent[29].audio!, 'base64')[0]).toBe(39);
+      expect(closedEarly).toBe(false);
+    } finally {
+      socket.terminate();
+      await app.close();
+    }
+  });
 });
