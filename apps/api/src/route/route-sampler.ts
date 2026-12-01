@@ -43,6 +43,46 @@ export function decodePolyline(encoded: string, precision = 5): LatLng[] {
   return out;
 }
 
+/** [lat, lng] pairs → encoded polyline (inverse of decodePolyline). */
+export function encodePolyline(coords: LatLng[], precision = 5): string {
+  const factor = 10 ** precision;
+  let prevLat = 0;
+  let prevLng = 0;
+  let out = '';
+  const enc = (v: number) => {
+    let n = v < 0 ? ~(v << 1) : v << 1;
+    while (n >= 0x20) {
+      out += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+      n >>= 5;
+    }
+    out += String.fromCharCode(n + 63);
+  };
+  for (const [lat, lng] of coords) {
+    const la = Math.round(lat * factor);
+    const ln = Math.round(lng * factor);
+    enc(la - prevLat);
+    enc(ln - prevLng);
+    prevLat = la;
+    prevLng = ln;
+  }
+  return out;
+}
+
+/**
+ * Straight home → office line used while Mappls is unavailable. Travel time
+ * is distance × roadFactor ÷ speed; Open-Meteo still gives the weather along it.
+ */
+export function approximateRoute(
+  from: { latitude: number; longitude: number },
+  to: { latitude: number; longitude: number },
+  cfg: Pick<RouteConfig, 'approximate'> = ROUTE_CONFIG,
+): MapplsRoute {
+  const a: LatLng = [from.latitude, from.longitude];
+  const b: LatLng = [to.latitude, to.longitude];
+  const distance = haversineM(a, b) * cfg.approximate.roadFactor;
+  return { duration: (distance / 1000 / cfg.approximate.speedKmh) * 3600, distance, geometry: encodePolyline([a, b]) };
+}
+
 export function haversineM(a: LatLng, b: LatLng): number {
   const R = 6_371_000;
   const toRad = (d: number) => (d * Math.PI) / 180;

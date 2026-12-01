@@ -31,13 +31,15 @@ function service(key: string | null, route: Route) {
     calls.push(`${url.host}${url.pathname}`);
     return route(url);
   });
-  const svc = new GeocodingService({ get: () => key ?? undefined } as never);
+  const config = { get: (k: string) => (k === 'MAPMYINDIA_API_KEY' ? (key ?? undefined) : undefined) } as never;
+  const svc = new GeocodingService(new MapplsAuth(config));
   return { svc, calls };
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 import { pickBestMapplsResult } from './geocoding.service.js';
+import { MapplsAuth } from './mappls-auth.js';
 
 describe('pickBestMapplsResult (real Mappls rankings, Nov 30 2026)', () => {
   const r = (geocodeLevel: string, place: string, city: string | undefined, district: string, eLoc: string) => ({

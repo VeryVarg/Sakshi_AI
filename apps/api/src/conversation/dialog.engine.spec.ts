@@ -221,6 +221,20 @@ describe('call 1 onboarding', () => {
     expect(calls.optIn).toHaveLength(1);
   });
 
+  it('English: destination is asked, read back and re-asked in English', async () => {
+    const { ports, calls } = makePorts();
+    const engine = new DialogEngine(newSession('onboarding', 'english'), null, ports);
+    await engine.handle({ type: 'start' });
+    await engine.handle({ type: 'silence' });
+    const r = await run(engine, ['Andheri East', 'yes', 'BKC', 'no', 'BKC please', 'yes']);
+    expect(r[1].say.at(-1)).toBe('And where do you ride to every day? Tell me the area of your office or college.');
+    expect(r[2].say).toEqual(['Bandra Kurla Complex, Mumbai, is that right?']);
+    expect(r[3].say).toEqual(['So where do you ride to? Tell me the area and the city.']);
+    expect(r[4].say).toEqual(['Bandra Kurla Complex, Mumbai, is that right?']);
+    expect(r[5].say).toEqual(['What time do you usually leave in the morning?']);
+    expect(calls.saveDestination).toEqual([[BKC]]);
+  });
+
   it('"call band karo" mid-setup stops at once', async () => {
     const { ports, calls } = makePorts();
     const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);

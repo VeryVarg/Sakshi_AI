@@ -21,6 +21,7 @@ type RiderScheduleFields = Pick<
   | 'activeDays'
   | 'returnTime'
   | 'callsNotBefore'
+  | 'destination'
 > & { _id: Types.ObjectId };
 
 const STATUS: Record<RiderStatus, ScheduleStatus> = {
@@ -83,6 +84,14 @@ export class SchedulesService implements OnApplicationBootstrap {
                   city: rider.location.city ?? null,
                 }
               : null,
+            destination: rider.destination
+              ? {
+                  label: rider.destination.label,
+                  latitude: rider.destination.latitude,
+                  longitude: rider.destination.longitude,
+                  city: rider.destination.city ?? null,
+                }
+              : null,
             nextCallAt:
               status === 'active' && rider.location
                 ? upcomingCallInstant({
@@ -138,10 +147,28 @@ export class SchedulesService implements OnApplicationBootstrap {
     }
   }
 
-  /** Stores the rider's fixed route. Sync from the rider never touches it. */
+  /**
+   * Stores the rider's fixed route. Never replaces a route computed later than
+   * this one (two re-fixes racing). Sync from the rider never touches it.
+   */
   async setRoute(riderId: Types.ObjectId, route: FixedRoute): Promise<boolean> {
-    const res = await this.scheduleModel.updateOne({ riderId }, { $set: { route } }).exec();
+    const res = await this.scheduleModel
+      .updateOne({ riderId, $or: [{ route: null }, { 'route.computedAt': { $lte: route.computedAt } }] }, { $set: { route } })
+      .exec();
     return res.matchedCount > 0;
+  }
+
+  /** Active schedules with a destination whose route is missing, or due a Mappls retry (failed / approximate). */
+  findNeedingRoute(now: Date, limit: number) {
+    return this.scheduleModel
+      .find({
+        status: 'active',
+        destination: { $ne: null },
+        $or: [{ route: null }, { 'route.provider': { $ne: 'mappls' }, 'route.nextRetryAt': { $lte: now } }, { 'route.status': 'failed', 'route.nextRetryAt': { $lte: now } }],
+      })
+      .limit(limit)
+      .lean()
+      .exec();
   }
 
   /** Active schedules due within [now - graceMinutes, now]: the outbound scheduler's work list. */

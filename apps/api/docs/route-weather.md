@@ -1,29 +1,35 @@
 # Route weather (v1)
 
-The daily call now speaks about the rider's **route**, not just their home area: it names the stretches where the weather is harsh, says roughly when the rider reaches them, and says what to carry. The return-ride rain line from the original advice engine is kept.
+The daily call speaks about the rider's **route**, not just their home area: it names the stretches where the weather is harsh, says roughly when the rider reaches them, and says what to carry. The return-ride rain line from the original advice engine is kept.
 
 ## What changed from the PRD
 
 | Area | PRD | Now |
 | --- | --- | --- |
 | Call 1 questions | Area → leaving time → days → consent | Area (start) → **destination (office / college)** → leaving time → days → consent. The destination is read back ("…, सही है?"). A "no" or an unclear place is asked again up to 2 times; after that the rider is flagged `destination_failed` and set-up carries on with the old location-only behaviour. |
-| Route | – | Fixed **once**, right after opt-in (and again only if the rider changes their start area). Never mentioned on any call. |
+| Route | – | Fixed after opt-in. Re-fixed only when it is missing, stale (start or destination moved more than `staleAfterMeters`), approximate/failed and due a retry, or on a dry run with `--refix`. A resume or repeated opt-in is a no-op when a Mappls route for the same ends exists. Never mentioned on any call. |
 | Daily call body | Location-only advice (ride out + return) | Harsh route segments + what to carry, then the existing return-ride rain line. A clear route with no return rain is one short line. Riders without a usable route get the old advice, unchanged. |
 | Wording | LLM re-words the advice line, verified | Route bodies are templates only (the LLM verifier is built for location advice). |
 | Existing riders | – | No change and no extra question (the product is in development). |
 
-**Provider limits (MapmyIndia only).** Routing uses Mappls `route_adv` with the `biking` (two-wheeler) profile, the only resource Mappls offers for two-wheelers. It is **not traffic-aware** and takes no departure time, so offsets are typical travel times. The fastest of the returned alternatives is used.
+**Provider limits (MapmyIndia).** Routing uses Mappls `route_adv` with the `biking` (two-wheeler) profile, the only resource Mappls offers for two-wheelers. It is **not traffic-aware** and takes no departure time, so offsets are typical travel times. The fastest returned alternative is used.
 
-Also in this change: an answered daily call is no longer recorded as a ring-out when Exotel reports `ConversationDuration: 0` (single-leg calls into the voice flow). The largest Exotel duration is used, and a call our session heard the rider on is never a ring-out.
+**When Mappls is unavailable** the route is a straight home → office line with travel time = distance × `roadFactor` ÷ `speedKmh` (`provider: "approximate"`). Weather still comes from Open-Meteo along that line, so route weather keeps working; intermediate points have no place name ("रास्ते में"). The rider is flagged `route_approximate`, and the repair job retries Mappls with backoff (30 min, doubling, max 24 h) and upgrades the route as soon as Mappls answers.
+
+Also in this release:
+- **Open-Meteo valid times** are respected everywhere: rain, rain probability, gusts, UV and weather code are for the *preceding* hour (the 09:00 value is 08:00–09:00); temperatures and visibility are instant. Both the route engine and the original advice engine read the hour the rider is actually riding through.
+- **Night riders**: the default 5–9 pm "return" window is only used when the ride out ends before 5 pm (it used to warn a 23:10 rider about rain before they left).
+- **Spoken times**: "aath baje nahi, raat ko gyaarah bajkar paanch" → 23:05, "gyaarah bajkar das" → 11:10, "ten forty eight PM" → 22:48, "twenty three ten" → 23:10.
+- **Ring-outs**: an answered daily call is never recorded as a ring-out when Exotel reports `ConversationDuration: 0`.
 
 ## Environment
 
-No new variables. `MAPMYINDIA_API_KEY` must allow, from the API's host (the key is IP/domain restricted):
+| Variable | Needed | Meaning |
+| --- | --- | --- |
+| `MAPMYINDIA_CLIENT_ID`, `MAPMYINDIA_CLIENT_SECRET` | Recommended for servers | Mappls OAuth (client credentials). A token is fetched from `outpost.mappls.com`, cached until 5 min before expiry, and refreshed once on a 401. Must be set together. |
+| `MAPMYINDIA_API_KEY` | Alternative | Mappls static key. Mappls restricts a static key to whitelisted **IPs** (cloud apps) or **domains** (web apps), so a server needs a fixed outbound IP (Railway "Static Outbound IPs") on the key's IP whitelist. |
 
-- Routing: `route.mappls.com/route/direction/route_adv/biking`
-- Reverse geocoding: `search.mappls.com/search/address/rev-geocode`
-
-If either is refused, the route is stored as `failed` with Mappls' reason, the error is logged, and calls use the old advice. Open-Meteo needs no key (`OPEN_METEO_API_KEY` stays optional).
+The credentials (either kind) must have these APIs enabled: Geocoding, Autosuggest, Place Details, Reverse Geocoding, Routing (`route_adv`). At boot the API logs **`Mappls access check OK (oauth|static)`** or **`Mappls access check FAILED … <Mappls' reason>. <what to fix>`**. Open-Meteo needs no key (`OPEN_METEO_API_KEY` stays optional).
 
 ## Database (additive, no migration)
 
@@ -31,8 +37,9 @@ If either is refused, the route is stored as `failed` with Mappls' reason, the e
 | --- | --- | --- |
 | `riders` | `destination` | `{ label, formattedAddress, latitude, longitude, city }`, same shape as `location` (the start) |
 | `riders` | `destinationStatus` | `set` / `failed` / `null` |
-| `schedules` | `route` | `{ status, provider, profile, encodedPolyline, polylinePrecision, durationSec, distanceMeters, departureTime, sampleIntervalMin, points[{ latitude, longitude, offsetMin, locality, kind }], computedAt, error }` |
-| `call_logs` | `routeReport` | `{ used: true, departureDay, leavingTime, points[{ forecastHour, arrivalTime, weather, issues, overridden }], segments, spoken, carryRaincoat }` or `{ used: false, reason }` |
+| `schedules` | `destination` | Copy of the rider's destination (the repair job looks for schedules with one) |
+| `schedules` | `route` | `{ status, provider: mappls\|approximate, profile, from, to, encodedPolyline, polylinePrecision, durationSec, distanceMeters, departureTime, sampleIntervalMin, points[{ latitude, longitude, offsetMin, locality, kind }], mapplsAttempts, nextRetryAt, computedAt, error }`. A write never replaces a route computed later (concurrent re-fixes). |
+| `call_logs` | `routeReport` | `{ used: true, provider, departureDay, leavingTime, points[{ index, locality, offsetMin, kind, forecastHour, periodHour, arrivalTime, weather, issues, overridden }], segments, spoken, carryRaincoat }` or `{ used: false, reason }`. No coordinates. |
 
 Existing documents are untouched; the fields are null until a rider gives a destination.
 
@@ -42,8 +49,14 @@ Existing documents are untouched; the fields are null until a rider gives a dest
 | --- | --- | --- |
 | `sampleIntervalMin` | 10 | A weather point every N minutes of travel, plus start and destination |
 | `minGapToDestinationMin` | 3 | A sample closer than this to the destination is dropped |
-| `hourRounding` | `nearest` | Departure + offset → forecast hour; 08:30 reads 09:00 (`floor` reads 08:00) |
+| `hourRounding` | `nearest` | Hour for instant fields; 08:30 reads 09:00 (`floor` reads 08:00). Preceding-hour fields always use the hour being ridden through. |
 | `maxSegmentsSpoken` | 3 | Most severe first |
+| `maxRouteMin` / `maxPoints` | 180 / 20 | A longer route is treated as a mis-heard destination and not used |
+| `reverseGeocodeConcurrency` | 4 | Parallel Mappls reverse-geocode calls while fixing a route |
+| `approximate.speedKmh` / `roadFactor` | 22 / 1.3 | Straight-line fallback travel time |
+| `repair.everyMin` / `firstRetryMin` / `maxRetryMin` / `batch` | 15 / 30 / 1440 / 5 | Repair job cadence and Mappls retry backoff |
+| `staleAfterMeters` | 300 | A route whose ends moved further than this is stale |
+| `dialWeather` | 3 s, 1 retry | Budget for the route-weather request at dial time |
 | `harsh.rainProbabilityPct` / `rainMmPerHour` | 40 / 0.5 | Rain |
 | `harsh.thunderstormMin/MaxCode` | 95–99 | Storm (replaces rain) |
 | `harsh.heatFeelsLikeAtOrAboveC` / `coldFeelsLikeAtOrBelowC` | 38 / 12 | Heat / cold |
@@ -55,7 +68,9 @@ What to carry: rain → raincoat + bag rain cover; storm → same + ride careful
 
 ## Daily preparation
 
-At dial time: one Open-Meteo request with every route point's coordinates (`timezone=Asia/Kolkata`, `forecast_days=2` for rides past midnight, fields `precipitation_probability, precipitation, weather_code, temperature_2m, apparent_temperature, wind_gusts_10m, visibility, uv_index`). Each point reads the hour of *departure + its offset*. A call before midnight for a departure after midnight uses the next day. Any failure (no route, failed route, weather error, no matching hours) falls back to the location-only advice and is recorded in `call_logs.routeReport.reason`.
+At dial time: one Open-Meteo request with every route point's coordinates (`timezone=Asia/Kolkata`, `forecast_days=2` for rides past midnight, fields `precipitation_probability, precipitation, weather_code, temperature_2m, apparent_temperature, wind_gusts_10m, visibility, uv_index`), within a 3 s budget. Each point reads departure + its offset (instant fields at the nearest hour, preceding-hour fields from the hour being ridden through). A call before midnight for a departure after midnight uses the next day.
+
+The call falls back to the location-only advice, with the reason in `call_logs.routeReport.reason`, when: there is no destination or route (`no_destination`, `no_route`), the route failed (`route_failed: …`), the route is stale (`route_stale`, re-fixed in the background), the weather request fails (`weather_failed: …`), any point lacks rain data (`weather_incomplete: n/N points`, never reported as "clear"), or anything in the route code throws (`route_error: …`). A route problem never costs the rider the call.
 
 ## Dry run (never dials, writes no call log)
 
@@ -64,10 +79,16 @@ railway run node apps/api/scripts/route-dry-run.mjs <riderId> --base https://<ap
   [--refix] [--override "3:precipitationMm=8,precipitationProbability=90"] [--override "2:visibilityM=600"] [--json]
 ```
 
-Prints the stored route and offsets, the weather used at each point (`*` = faked), flagged points, segments, and the exact script. `--refix` recomputes and stores the route first (calls Mappls). The endpoint behind it is `POST /admin/riders/:id/route-dry-run` with `{ overrides?: [{ point, ...weather }], refixRoute?: boolean }`.
+Prints the stored route (provider, offsets), the weather used at each point (`*` = faked), flagged points, segments, and the exact script for the next departure. `--refix` recomputes and **stores** the route first (calls Mappls; a failure never replaces a working route). The endpoint behind it is `POST /admin/riders/:id/route-dry-run` with `{ overrides?: [{ point, ...weather }], refixRoute?: boolean }` (values are range-checked).
+
+## Monitoring
+
+- `GET /admin/metrics` → `routeWeather`: calls, `usedMapplsRoute`, `usedApproximateRoute`, `fellBackToLocation`, `fallbackReasons`.
+- Riders flagged `route_approximate` or `destination_failed` show in the console's flagged list.
 
 ## Logs
 
-- `RouteService` — `Fixing route for … home "…" → office "…"`, `Route fixed for …: 35 min, 11.2 km, 5 points: Koramangala (+0m) → …`, or `Route fix failed … <Mappls reason>. Using location-only calls.`
-- `RidersService` — `start (home): "…"` and `destination (office): "…"` when confirmed on call 1.
+- `MapplsAuth` — `Mappls access check OK|FAILED` at boot.
+- `RouteService` — `Fixing route for … home "…" → office "…"`, `Route fixed for … (Mappls): 35 min, 11.2 km, 5 points: Koramangala (+0m) → …`, `Mappls route failed … Using an approximate straight-line route …; Mappls retry #n after …`, `Route repair: x/y now on a Mappls route`.
+- `RidersService` — `start (home): "…"` whenever the start is saved, `destination (office): "…"` when confirmed on call 1.
 - `CallsService` — `Route weather not used for … (<reason>)` on a fallback; `Exotel status for call …: status=… conversation=…s legs=[…] answered=… → <outcome>`.

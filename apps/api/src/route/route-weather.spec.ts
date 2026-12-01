@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RainWindow } from '../advice/advice.engine.js';
 import { ROUTE_CONFIG } from './route.config.js';
-import { composeRouteBody, departureDayKey, forecastHourFor, harshIssues, mergeSegments, spokenSegments } from './route-weather.js';
+import { combineHours, composeRouteBody, departureDayKey, forecastHourFor, harshIssues, mergeSegments, spokenSegments } from './route-weather.js';
 import type { PointReport, PointWeather, Segment } from './route.types.js';
 
 const calm: PointWeather = {
@@ -20,6 +20,7 @@ function report(index: number, locality: string, arrivalTime: string, issues: Po
     index,
     point: { latitude: 0, longitude: 0, offsetMin: index * 10, locality, kind: 'via' },
     forecastHour: '2026-12-02T08:00',
+    periodHour: '2026-12-02T09:00',
     arrivalTime,
     weather: calm,
     overridden: false,
@@ -35,16 +36,28 @@ describe('departure day', () => {
 });
 
 describe('offset → forecast hour', () => {
+  // hourKey: instant fields (nearest hour). periodKey: preceding-hour fields, the hour being ridden through, labelled by its end.
   it.each([
-    ['08:00', 0, '2026-12-02T08:00', '08:00'],
-    ['08:00', 29, '2026-12-02T08:00', '08:29'],
-    ['08:00', 30, '2026-12-02T09:00', '08:30'], // :30 rounds up
-    ['08:10', 44, '2026-12-02T09:00', '08:54'],
-    ['23:20', 15, '2026-12-03T00:00', '23:35'], // rounds up across midnight
-    ['23:40', 25, '2026-12-03T00:00', '00:05'], // arrives after midnight
-    ['23:50', 95, '2026-12-03T01:00', '01:25'],
-  ] as const)('leave %s + %i min → %s (arrive %s)', (leave, offset, hourKey, arrival) => {
-    expect(forecastHourFor('2026-12-02', leave, offset)).toEqual({ hourKey, arrivalTime: arrival });
+    ['08:00', 0, '2026-12-02T08:00', '2026-12-02T09:00', '08:00'],
+    ['08:00', 29, '2026-12-02T08:00', '2026-12-02T09:00', '08:29'],
+    ['08:00', 30, '2026-12-02T09:00', '2026-12-02T09:00', '08:30'], // :30 rounds up
+    ['08:10', 44, '2026-12-02T09:00', '2026-12-02T09:00', '08:54'],
+    ['08:10', 50, '2026-12-02T09:00', '2026-12-02T10:00', '09:00'], // 09:00-10:00 is labelled 10:00
+    ['23:20', 15, '2026-12-03T00:00', '2026-12-03T00:00', '23:35'], // rounds up across midnight
+    ['23:40', 25, '2026-12-03T00:00', '2026-12-03T01:00', '00:05'], // arrives after midnight
+    ['23:50', 95, '2026-12-03T01:00', '2026-12-03T02:00', '01:25'],
+  ] as const)('leave %s + %i min → instant %s, period %s (arrive %s)', (leave, offset, hourKey, periodKey, arrival) => {
+    expect(forecastHourFor('2026-12-02', leave, offset)).toEqual({ hourKey, periodKey, arrivalTime: arrival });
+  });
+
+  it('combines instant fields from one hour with preceding-hour fields from another', () => {
+    const instant = { ...calm, apparentTemperatureC: 30, visibilityM: 500, precipitationMm: 9 };
+    const period = { ...calm, precipitationMm: 2, precipitationProbability: 70, windGustsKmh: 45, uvIndex: 9, weatherCode: 61, apparentTemperatureC: 10 };
+    expect(combineHours(instant, period)).toEqual({
+      temperatureC: 26, apparentTemperatureC: 30, visibilityM: 500,
+      precipitationProbability: 70, precipitationMm: 2, windGustsKmh: 45, uvIndex: 9, weatherCode: 61,
+    });
+    expect(combineHours(null, null)).toBeNull();
   });
 
   it('floor rounding is configurable', () => {

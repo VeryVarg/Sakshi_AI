@@ -73,6 +73,10 @@ export class Schedule {
   @Prop({ type: String, required: true, enum: ['hinglish', 'english'], default: 'hinglish' })
   language: 'hinglish' | 'english';
 
+  /** Office / college (v1 route weather); the route repair job looks for schedules with one. */
+  @Prop({ type: ScheduleLocationSchema, default: null })
+  destination: ScheduleLocation | null;
+
   /** Where the forecast is fetched for. A schedule without one is never due. */
   @Prop({ type: ScheduleLocationSchema, default: null })
   location: ScheduleLocation | null;

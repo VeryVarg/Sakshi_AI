@@ -4,6 +4,8 @@ import { istNow } from '../common/time.js';
 import { RidersService } from '../riders/riders.service.js';
 import { ForecastService, cellKey } from '../weather/forecast.service.js';
 import { CallsService, type DispatchResult } from './calls.service.js';
+import { RouteService } from '../route/route.service.js';
+import { ROUTE_CONFIG } from '../route/route.config.js';
 
 /**
  * Daily scheduler (PRD §7 P0: "Daily outbound call at leaving time minus 30
@@ -20,6 +22,7 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
   private readonly logger = new Logger(DispatcherService.name);
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  private lastRouteRepair = 0;
   private readonly enabled: boolean;
   private readonly intervalMs: number;
   private readonly graceMinutes: number;
@@ -29,6 +32,7 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
     private readonly riders: RidersService,
     private readonly calls: CallsService,
     private readonly forecasts: ForecastService,
+    private readonly routes: RouteService,
   ) {
     this.enabled = config.get<string>('DISPATCH_ENABLED', 'true') === 'true';
     this.intervalMs = Number(config.get('DISPATCH_INTERVAL_MS', 30_000));
@@ -55,7 +59,13 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
     this.running = true;
     try {
       await this.prefetch(now).catch((err) => this.logger.error(`Prefetch failed: ${err}`));
-      return await this.dispatch(now);
+      const counts = await this.dispatch(now);
+      // After dialing, so route repair never delays a call.
+      if (now.getTime() - this.lastRouteRepair >= ROUTE_CONFIG.repair.everyMin * 60_000) {
+        this.lastRouteRepair = now.getTime();
+        await this.routes.repairRoutes(now).catch((err) => this.logger.error(`Route repair failed: ${err}`));
+      }
+      return counts;
     } catch (err) {
       this.logger.error(`Dispatch tick failed: ${err instanceof Error ? err.stack : err}`);
       return null;

@@ -9,14 +9,34 @@ export const ROUTE_CONFIG = {
   /** A sample this close to the destination is dropped (the destination point covers it). */
   minGapToDestinationMin: 3,
   /**
-   * departure + offset → forecast hour. 'nearest': 08:29 → 08:00, 08:30 → 09:00.
-   * Open-Meteo hourly values are labelled by the hour they describe.
+   * departure + offset → forecast hour for INSTANT fields (temperature, feels-like,
+   * visibility). 'nearest': 08:29 → 08:00, 08:30 → 09:00. Open-Meteo's
+   * preceding-hour fields (rain, rain probability, gusts, UV, weather code) are
+   * always read from the hour the rider is riding through, which Open-Meteo labels
+   * by its END: 08:10 → the 09:00 value (08:00-09:00).
    */
   hourRounding: 'nearest' as 'nearest' | 'floor',
   /** At most this many harsh segments are spoken; the rest are dropped by severity. */
   maxSegmentsSpoken: 3,
+  /** A longer route is treated as a mis-heard destination and not used (also bounds API calls). */
+  maxRouteMin: 180,
+  maxPoints: 20,
+  /** Parallel Mappls reverse-geocode calls while fixing a route. */
+  reverseGeocodeConcurrency: 4,
   /** Mappls routing: the two-wheeler profile is only available on route_adv (no live traffic). */
   mappls: { resource: 'route_adv', profile: 'biking', timeoutMs: 6000 },
+  /**
+   * When Mappls is unavailable: a straight home → office line, travel time =
+   * distance × roadFactor ÷ speed. Weather still comes from Open-Meteo; the
+   * route is upgraded to a Mappls route by the repair job once Mappls works.
+   */
+  approximate: { speedKmh: 22, roadFactor: 1.3 },
+  /** Repair job: retry routes that are missing, failed or approximate. */
+  repair: { everyMin: 15, firstRetryMin: 30, maxRetryMin: 24 * 60, batch: 5 },
+  /** A stored route whose ends moved more than this from the rider's places is stale. */
+  staleAfterMeters: 300,
+  /** Route weather at dial time must not hold up the call. */
+  dialWeather: { timeoutMs: 3000, retries: 1 },
   harsh: {
     rainProbabilityPct: 40,
     rainMmPerHour: 0.5,

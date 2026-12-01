@@ -69,11 +69,23 @@ function intensityOf(mm: number, cfg: AdviceConfig): RainIntensity {
   return 'light';
 }
 
-/** Hours whose span overlaps [startMin, endMin). */
-function hoursInWindow(points: HourlyPoint[], startMin: number, endMin: number): HourlyPoint[] {
+/**
+ * Open-Meteo valid times: rain amount and rain probability are for the
+ * PRECEDING hour (the 09:00 value is 08:00-09:00); temperatures are instant.
+ */
+/** Hours whose rain period (label − 1 h → label) overlaps [startMin, endMin). */
+function rainHoursInWindow(points: HourlyPoint[], startMin: number, endMin: number): HourlyPoint[] {
   return points.filter((p) => {
-    const h = hourOf(p) * 60;
-    return h + 60 > startMin && h < endMin;
+    const end = hourOf(p) * 60;
+    return end > startMin && end - 60 < endMin;
+  });
+}
+
+/** Hours whose instant falls in [startMin, endMin]. */
+function instantHoursInWindow(points: HourlyPoint[], startMin: number, endMin: number): HourlyPoint[] {
+  return points.filter((p) => {
+    const at = hourOf(p) * 60;
+    return at >= startMin && at <= endMin;
   });
 }
 
@@ -83,8 +95,9 @@ export function rainWindow(points: HourlyPoint[], cfg: AdviceConfig = ADVICE_CON
   const maxMm = Math.max(...wet.map((p) => p.precipitationMm));
   const probs = wet.map((p) => p.precipitationProbability).filter((v): v is number => v !== null);
   return {
-    startHour: Math.min(...wet.map(hourOf)),
-    endHour: Math.max(...wet.map(hourOf)) + 1,
+    // Each wet value covers the hour before its label.
+    startHour: Math.max(0, Math.min(...wet.map(hourOf)) - 1),
+    endHour: Math.max(...wet.map(hourOf)),
     intensity: intensityOf(maxMm, cfg),
     maxMmPerHour: Math.round(maxMm * 10) / 10,
     maxProbabilityPct: probs.length ? Math.max(...probs) : null,
@@ -123,23 +136,32 @@ export function decideAdvice(input: AdviceInput): Advice {
   }
 
   const leaveMin = toMinuteOfDay(leavingTime);
-  const rideOut = hoursInWindow(today, leaveMin + cfg.rideOutStartOffsetMin, leaveMin + cfg.rideOutEndOffsetMin);
+  const [outStart, outEnd] = [leaveMin + cfg.rideOutStartOffsetMin, leaveMin + cfg.rideOutEndOffsetMin];
+  const rideOut = rainHoursInWindow(today, outStart, outEnd);
 
   const usesRiderReturnTime = Boolean(input.returnTime);
+  // The default evening return window only fits riders who leave earlier in the day. For an
+  // afternoon/night departure (ride out still going at 5 pm) it would sit before they leave, so
+  // there is no return window unless the rider told us their return time.
+  const defaultReturnFits = leaveMin + cfg.rideOutEndOffsetMin <= toMinuteOfDay(cfg.eveningWindow.start);
   const [retStart, retEnd] = input.returnTime
     ? [
         toMinuteOfDay(addMinutes(input.returnTime, -cfg.returnWindowBeforeMin)),
         toMinuteOfDay(input.returnTime) + cfg.returnWindowAfterMin,
       ]
-    : [toMinuteOfDay(cfg.eveningWindow.start), toMinuteOfDay(cfg.eveningWindow.end)];
-  const ret = hoursInWindow(today, retStart, retEnd);
+    : defaultReturnFits
+      ? [toMinuteOfDay(cfg.eveningWindow.start), toMinuteOfDay(cfg.eveningWindow.end)]
+      : [0, 0];
+  const ret = rainHoursInWindow(today, retStart, retEnd);
 
   const rideOutRain = rainWindow(rideOut, cfg);
   const returnRain = rainWindow(ret, cfg);
 
+  // Temperatures are instant: the nearest hour to leaving, and the coldest moment of either ride.
   const leavingPoint =
-    today.find((p) => hourOf(p) === Math.floor(leaveMin / 60)) ?? rideOut[0] ?? today[0];
-  const coldest = Math.min(...[...rideOut, ...ret].map((p) => p.apparentTemperatureC));
+    today.find((p) => hourOf(p) === Math.min(23, Math.floor((leaveMin + 30) / 60))) ?? rideOut[0] ?? today[0];
+  const felt = [...instantHoursInWindow(today, outStart, outEnd), ...instantHoursInWindow(today, retStart, retEnd)];
+  const coldest = Math.min(...(felt.length ? felt : [leavingPoint]).map((p) => p.apparentTemperatureC));
   const wearJacket =
     coldest <= cfg.warmJacketAtOrBelowC ? 'warm_jacket' : coldest <= cfg.jacketAtOrBelowC ? 'jacket' : 'none';
 

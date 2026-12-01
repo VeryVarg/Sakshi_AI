@@ -20,22 +20,46 @@ export function departureDayKey(callDayKey: string, callTime: string | null, lea
   return callTime && toMinuteOfDay(leavingTime) < toMinuteOfDay(callTime) ? shiftDayKey(callDayKey, 1) : callDayKey;
 }
 
+const hourLabel = (departureDay: string, hoursFromMidnight: number) => {
+  const day = shiftDayKey(departureDay, Math.floor(hoursFromMidnight / 24));
+  const hour = ((hoursFromMidnight % 24) + 24) % 24;
+  return `${day}T${String(hour).padStart(2, '0')}:00`;
+};
+
 /**
- * departure + offset → the forecast hour to read. Crosses midnight into the
- * next day. 'nearest' rounds :30 and later up (08:30 → 09:00).
+ * departure + offset → the forecast hours to read, crossing midnight into the next day.
+ * - hourKey: for instant fields; 'nearest' rounds :30 and later up (08:30 → 09:00).
+ * - periodKey: for preceding-hour fields; the hour the rider rides through, labelled by
+ *   its end (08:10 → 09:00, 08:00 → 09:00, 23:40 → next day 00:00).
  */
 export function forecastHourFor(
   departureDay: string,
   leavingTime: string,
   offsetMin: number,
   cfg: Pick<RouteConfig, 'hourRounding'> = ROUTE_CONFIG,
-): { hourKey: string; arrivalTime: string } {
+): { hourKey: string; periodKey: string; arrivalTime: string } {
   const total = toMinuteOfDay(leavingTime) + Math.round(offsetMin);
-  const arrivalTime = fromMinuteOfDay(total);
   const roundedHours = cfg.hourRounding === 'nearest' ? Math.floor((total + 30) / 60) : Math.floor(total / 60);
-  const day = shiftDayKey(departureDay, Math.floor(roundedHours / 24));
-  const hour = ((roundedHours % 24) + 24) % 24;
-  return { hourKey: `${day}T${String(hour).padStart(2, '0')}:00`, arrivalTime };
+  return {
+    hourKey: hourLabel(departureDay, roundedHours),
+    periodKey: hourLabel(departureDay, Math.floor(total / 60) + 1),
+    arrivalTime: fromMinuteOfDay(total),
+  };
+}
+
+/** Instant fields from the instant hour, preceding-hour fields from the period hour (Open-Meteo valid times). */
+export function combineHours(instant: PointWeather | null, period: PointWeather | null): PointWeather | null {
+  if (!instant && !period) return null;
+  return {
+    temperatureC: instant?.temperatureC ?? null,
+    apparentTemperatureC: instant?.apparentTemperatureC ?? null,
+    visibilityM: instant?.visibilityM ?? null,
+    precipitationProbability: period?.precipitationProbability ?? null,
+    precipitationMm: period?.precipitationMm ?? null,
+    windGustsKmh: period?.windGustsKmh ?? null,
+    uvIndex: period?.uvIndex ?? null,
+    weatherCode: period?.weatherCode ?? null,
+  };
 }
 
 /** Harsh conditions at one point. A thunderstorm replaces plain rain. */

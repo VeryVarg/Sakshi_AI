@@ -28,6 +28,7 @@ export class MetricsService {
         observedAdviceKind: l.observedAdviceKind,
         feedbackOnPreviousDay: l.feedbackOnPreviousDay,
         onboarding: session?.mode === 'onboarding' ? { reachedAsk: Boolean(session.reachedAsk) } : null,
+        route: routeOf(l.routeReport),
         turnProcessingMs: (l.transcript ?? [])
           .filter((t) => t.role === 'sakshi' && typeof t.processingMs === 'number')
           .map((t) => t.processingMs as number),
@@ -47,4 +48,10 @@ export class MetricsService {
       istNow().dayKey,
     );
   }
+}
+
+function routeOf(r: unknown): MetricsLog['route'] {
+  if (!r || typeof r !== 'object') return null;
+  const x = r as { used?: boolean; provider?: string; reason?: string };
+  return { used: x.used === true, provider: x.provider ?? null, reason: x.reason ?? null };
 }

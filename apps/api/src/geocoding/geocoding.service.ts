@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { fetchWithRetry, UpstreamError } from '../common/http.js';
+import { MapplsAuth, mapplsReason } from './mappls-auth.js';
 
 export interface GeocodedLocation {
   /** Short read-back label: "Andheri East, Mumbai". */
@@ -179,19 +179,16 @@ export function pickBestMapplsResult(results: MapplsAddress[], cityWords: string
 @Injectable()
 export class GeocodingService implements OnModuleInit {
   private readonly logger = new Logger(GeocodingService.name);
-  private readonly mapplsKey: string | null;
   private coordsUnavailableUntil = 0;
   private biasPoint: Promise<{ latitude: number; longitude: number } | null> | null = null;
   /** Riders in one pilot city repeat the same areas: cache resolved places for 24 h. */
   private readonly cache = new Map<string, { value: GeocodedLocation; expiresAt: number }>();
 
-  constructor(config: ConfigService) {
-    this.mapplsKey = config.get<string>('MAPMYINDIA_API_KEY')?.trim() || null;
-  }
+  constructor(private readonly mappls: MapplsAuth) {}
 
   onModuleInit() {
-    if (!this.mapplsKey) {
-      this.logger.warn('MAPMYINDIA_API_KEY is not set: area lookup uses the Open-Meteo fallback only (coarser for Indian neighbourhoods).');
+    if (!this.mappls.configured) {
+      this.logger.warn('Mappls is not configured: area lookup uses the Open-Meteo fallback only (coarser for Indian neighbourhoods).');
     }
   }
 
@@ -204,7 +201,7 @@ export class GeocodingService implements OnModuleInit {
     if (hit && hit.expiresAt > Date.now()) return hit.value;
 
     let result: GeocodedLocation | null = null;
-    if (this.mapplsKey) result = await this.mapplsGeocode(place, cityHint ?? null);
+    if (this.mappls.configured) result = await this.mapplsGeocode(place, cityHint ?? null);
     result ??= await this.fallbackGeocode(place, cityHint);
     if (result) {
       this.cache.set(key, { value: result, expiresAt: Date.now() + 24 * 3_600_000 });
@@ -226,7 +223,6 @@ export class GeocodingService implements OnModuleInit {
     url.searchParams.set('address', query);
     url.searchParams.set('itemCount', '5');
     url.searchParams.set('bias', '1'); // urban
-    url.searchParams.set('access_token', this.mapplsKey!);
 
     // Autosuggest runs in parallel: it is fuzzy and location-biased, so it repairs
     // speech-to-text slips ("Milad East" → "Malad East") that the geocoder cannot.
@@ -290,7 +286,6 @@ export class GeocodingService implements OnModuleInit {
     url.searchParams.set('query', place.slice(0, 45)); // documented max length
     const bias = cityHint ? await this.cityBiasPoint(cityHint) : null;
     if (bias) url.searchParams.set('location', `${bias.latitude.toFixed(4)},${bias.longitude.toFixed(4)}`);
-    url.searchParams.set('access_token', this.mapplsKey!);
     const body = await this.mapplsGet<{ suggestedLocations?: MapplsSuggestion[] }>(url, 'autosuggest');
     const spoken = place.replace(/,.*$/, '');
     return (
@@ -310,7 +305,6 @@ export class GeocodingService implements OnModuleInit {
   private async mapplsCoordinates(eLoc: string): Promise<{ latitude: number; longitude: number } | null> {
     if (Date.now() < this.coordsUnavailableUntil) return null;
     const url = new URL(`${MAPPLS_PLACE_DETAILS_URL}/${encodeURIComponent(eLoc)}`);
-    url.searchParams.set('access_token', this.mapplsKey!);
     const body = await this.mapplsGet<{ latitude?: unknown; longitude?: unknown }>(url, 'place-details');
     const latitude = Number(body?.latitude);
     const longitude = Number(body?.longitude);
@@ -328,16 +322,14 @@ export class GeocodingService implements OnModuleInit {
   /** GET a Mappls endpoint. Null on 204 (no match) or any failure; never logs the key. */
   private async mapplsGet<T>(url: URL, api: string): Promise<T | null> {
     try {
-      const res = await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { timeoutMs: 3000, retries: 1 });
+      const res = await this.mappls.fetch(url, { timeoutMs: 3000, retries: 1 });
       if (res.status === 204) return null;
       return (await res.json()) as T;
     } catch (err) {
       const status = err instanceof UpstreamError ? err.status : null;
       if (status === 401 || status === 403) {
         // Key problem (restricted, wrong, or over its daily/hourly limit): say so loudly.
-        this.logger.error(
-          `Mappls ${api} rejected the key (HTTP ${status}${status === 403 ? ': transaction limit' : ': unauthorised or restricted'}). Using Open-Meteo fallback.`,
-        );
+        this.logger.error(`Mappls ${api} rejected the credentials (${mapplsReason(err)}). Using Open-Meteo fallback.`);
       } else {
         this.logger.warn(`Mappls ${api} failed${status ? ` (HTTP ${status})` : ''}: ${err instanceof Error ? err.message : err}`);
       }

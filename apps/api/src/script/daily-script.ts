@@ -109,8 +109,8 @@ export function composeAdviceBody(advice: Advice, lang: Language): string {
     case 'rain_return': {
       const w = advice.returnRain!;
       return hi
-        ? `आज raincoat साथ रखिए। ${returnLabel}${span(w, lang)} ${rainWord(w.intensity, lang)} हो सकती है। सुबह normal रहेगा।${jacket}`
-        : `Keep your raincoat with you today. ${returnLabel}${rainWord(w.intensity, lang)} is likely ${span(w, lang)}. The morning will be dry.${jacket}`;
+        ? `आज raincoat साथ रखिए। ${returnLabel}${span(w, lang)} ${rainWord(w.intensity, lang)} हो सकती है। जाते वक़्त मौसम ठीक रहेगा।${jacket}`
+        : `Keep your raincoat with you today. ${returnLabel}${rainWord(w.intensity, lang)} is likely ${span(w, lang)}. The ride out will be dry.${jacket}`;
     }
 
     case 'rain_both': {

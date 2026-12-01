@@ -37,6 +37,8 @@ export interface MetricsLog {
   feedbackOnPreviousDay: string | null;
   onboarding: { reachedAsk: boolean } | null;
   turnProcessingMs: number[];
+  /** v1 route weather on this daily call: used (and on which route), or the fallback reason. */
+  route?: { used: boolean; provider: string | null; reason: string | null } | null;
 }
 
 export const KILL_BAR = 0.4;
@@ -130,6 +132,15 @@ export function computeMetrics(riders: MetricsRider[], logs: MetricsLog[], today
   const feedback = logs.map((l) => l.feedbackOnPreviousDay).filter(Boolean);
 
   const turnMs = logs.flatMap((l) => l.turnProcessingMs);
+
+  // Route weather coverage: how many daily calls spoke about the route, and why the others did not.
+  const routed = daily.filter((l) => l.route);
+  const fallbackReasons: Record<string, number> = {};
+  for (const l of routed) {
+    if (l.route!.used) continue;
+    const key = (l.route!.reason ?? 'unknown').split(':')[0];
+    fallbackReasons[key] = (fallbackReasons[key] ?? 0) + 1;
+  }
   const scheduled = daily.length;
   const silent = daily.filter((l) => l.status === 'skipped_no_data').length;
 
@@ -157,6 +168,13 @@ export function computeMetrics(riders: MetricsRider[], logs: MetricsLog[], today
       optedOut: riders.filter((r) => r.status === 'stopped').length,
       autoPaused: riders.filter((r) => r.status === 'paused' && r.pauseReason === 'ring_outs').length,
       pausedByRider: riders.filter((r) => r.status === 'paused' && r.pauseReason === 'rider_request').length,
+    },
+    routeWeather: {
+      calls: routed.length,
+      usedMapplsRoute: routed.filter((l) => l.route!.used && l.route!.provider === 'mappls').length,
+      usedApproximateRoute: routed.filter((l) => l.route!.used && l.route!.provider === 'approximate').length,
+      fellBackToLocation: routed.filter((l) => !l.route!.used).length,
+      fallbackReasons,
     },
     experience: {
       call1Completion: rate(reachedAsk, onboarding.length),

@@ -117,6 +117,61 @@ const NUMBER_WORDS: Record<string, number> = {
 
 const HOUR_TOKEN = `(\\d{1,2}|${Object.keys(NUMBER_WORDS).join('|')})`;
 
+/** Spoken minutes after "bajkar": "gyarah bajkar das (minute)". */
+const MINUTE_WORDS: Record<string, number> = {
+  paanch: 5, panch: 5, das: 10, dus: 10, pandrah: 15, pandra: 15, bees: 20, pachees: 25, pachchees: 25,
+  tees: 30, paintees: 35, chalees: 40, chalis: 40, paintalis: 45, paintalees: 45, pachaas: 50, pachas: 50, pachpan: 55,
+};
+const MINUTE_TOKEN = `(\\d{1,2}|${Object.keys(MINUTE_WORDS).join('|')})`;
+
+const EN_ONES: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const EN_TEENS: Record<string, number> = {
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+};
+const EN_TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50 };
+const isEnNumber = (w: string) => w in EN_ONES || w in EN_TEENS || w in EN_TENS || w === 'oh';
+
+/**
+ * English clock words: "ten forty eight" → 10:48, "twenty three ten" → 23:10,
+ * "seven oh five" → 07:05, "twenty three" → 23:00. Needs at least two number
+ * words in a row, so "two wheeler" is not a time.
+ */
+function englishClock(t: string): { hour: number; minute: number } | null {
+  const words = t.trim().split(' ');
+  for (let i = 0; i < words.length; i++) {
+    if (!isEnNumber(words[i]) || words[i] === 'oh') continue;
+    let j = i;
+    while (j < words.length && isEnNumber(words[j])) j++;
+    const run = words.slice(i, j);
+    if (run.length < 2) continue;
+    let k = 0;
+    let hour: number;
+    if (run[0] === 'twenty' && run[1] in EN_ONES && 20 + EN_ONES[run[1]] <= 23) {
+      hour = 20 + EN_ONES[run[1]];
+      k = 2;
+    } else if (run[0] in EN_ONES || run[0] in EN_TEENS) {
+      hour = EN_ONES[run[0]] ?? EN_TEENS[run[0]];
+      k = 1;
+    } else {
+      continue;
+    }
+    const rest = run.slice(k);
+    let minute: number | null = null;
+    if (rest.length === 0) minute = 0;
+    else if (rest[0] === 'oh' && rest.length === 2 && rest[1] in EN_ONES) minute = EN_ONES[rest[1]];
+    else if (rest.length === 1 && rest[0] in EN_TEENS) minute = EN_TEENS[rest[0]];
+    else if (rest.length === 1 && rest[0] in EN_TENS) minute = EN_TENS[rest[0]];
+    else if (rest.length === 2 && rest[0] in EN_TENS && rest[1] in EN_ONES) minute = EN_TENS[rest[0]] + EN_ONES[rest[1]];
+    else if (rest.length === 1 && rest[0] in EN_ONES) minute = EN_ONES[rest[0]];
+    if (minute !== null && hour <= 23 && minute <= 59) return { hour, minute };
+  }
+  return null;
+}
+
+const NEGATION = ['nahi', 'nahin', 'nai', 'not'];
+const PM_MARKERS = ['pm', 'shaam', 'sham', 'raat', 'dopahar', 'dopehar', 'evening', 'night', 'शाम', 'रात', 'दोपहर'];
+const AM_MARKERS = ['am', 'subah', 'savere', 'morning', 'सुबह'];
+
 function hourValue(token: string): number | null {
   if (/^\d{1,2}$/.test(token)) return Number(token);
   return NUMBER_WORDS[token] ?? null;
@@ -136,6 +191,18 @@ export interface ParsedTime {
  */
 export function parseTimeOfDay(text: string, defaultPeriod: 'am' | 'pm' = 'am'): ParsedTime | null {
   const t = normalizeUtterance(text);
+  // A correction ("aath baje nahi nikalta, raat ko gyarah bajkar paanch pe"): the time after the
+  // last "nahi" is the one meant. Day-part words from the whole sentence still apply.
+  const negAt = Math.max(...NEGATION.map((w) => t.lastIndexOf(` ${w} `)));
+  if (negAt >= 0) {
+    const after = ` ${t.slice(negAt).trim().split(' ').slice(1).join(' ')} `;
+    const corrected = parseClock(after, t, defaultPeriod);
+    if (corrected) return corrected;
+  }
+  return parseClock(t, t, defaultPeriod);
+}
+
+function parseClock(t: string, whole: string, defaultPeriod: 'am' | 'pm'): ParsedTime | null {
   let hour: number | null = null;
   let minute = 0;
   let m: RegExpExecArray | null;
@@ -149,6 +216,10 @@ export function parseTimeOfDay(text: string, defaultPeriod: 'am' | 'pm' = 'am'):
   } else if ((m = /\s(\d{1,2})\s*baj(?:e|ke)\s(\d{1,2})\s*(?:minute|min|mint)/.exec(t))) {
     hour = Number(m[1]);
     minute = Number(m[2]);
+  } else if ((m = new RegExp(`\\s${HOUR_TOKEN}\\s?baj\\s?(?:kar|ke)\\s${MINUTE_TOKEN}\\s`).exec(t))) {
+    // "gyarah bajkar das (minute)", "11 baj ke 10".
+    hour = hourValue(m[1]);
+    minute = /^\d/.test(m[2]) ? Number(m[2]) : MINUTE_WORDS[m[2]];
   } else if (has(t, ['dhai', 'dhaai', 'ढाई'])) {
     hour = 2;
     minute = 30;
@@ -181,12 +252,21 @@ export function parseTimeOfDay(text: string, defaultPeriod: 'am' | 'pm' = 'am'):
     hour = Number(m[1]);
   } else if ((m = new RegExp(`^\\s${HOUR_TOKEN}\\s$`).exec(t))) {
     hour = hourValue(m[1]);
+  } else {
+    const en = englishClock(t);
+    if (en) {
+      hour = en.hour;
+      minute = en.minute;
+    }
   }
 
   if (hour === null || hour > 23 || minute > 59) return null;
 
-  const pmMarker = has(t, ['pm', 'shaam', 'sham', 'raat', 'dopahar', 'dopehar', 'evening', 'night', 'शाम', 'रात', 'दोपहर']);
-  const amMarker = has(t, ['am', 'subah', 'savere', 'morning', 'सुबह']);
+  // The clause's own day-part word wins; else one from the whole sentence ("raat ko, 11 nahi, saade 11").
+  const ownPm = has(t, PM_MARKERS);
+  const ownAm = has(t, AM_MARKERS);
+  const pmMarker = ownPm || (!ownAm && has(whole, PM_MARKERS));
+  const amMarker = ownAm || (!ownPm && has(whole, AM_MARKERS));
   let inferredMeridiem = false;
 
   if (hour >= 1 && hour <= 12) {

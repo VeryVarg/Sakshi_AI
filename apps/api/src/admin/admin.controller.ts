@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { Auth } from '../common/auth/auth.js';
 import { CallsService } from '../calls/calls.service.js';
@@ -9,6 +9,7 @@ import { ChainDiagnosticsService } from '../diagnostics/chain-diagnostics.servic
 import { RidersService } from '../riders/riders.service.js';
 import { SchedulesService } from '../schedules/schedules.service.js';
 import { ConversationsService } from '../conversation/conversations.service.js';
+import { ROUTE_CONFIG } from '../route/route.config.js';
 
 class ListRidersQuery {
   @IsOptional()
@@ -55,18 +56,20 @@ class ListConversationsQuery {
 
 /** Fake weather at one route point (dry run only), e.g. { point: 3, precipitationMm: 8 }. */
 class WeatherOverrideDto {
+  /** Route point index, as listed by the dry run (at most ROUTE_CONFIG.maxPoints). */
   @IsInt()
   @Min(0)
+  @Max(ROUTE_CONFIG.maxPoints - 1)
   point: number;
 
-  @IsOptional() @IsNumber() precipitationProbability?: number;
-  @IsOptional() @IsNumber() precipitationMm?: number;
-  @IsOptional() @IsInt() weatherCode?: number;
-  @IsOptional() @IsNumber() temperatureC?: number;
-  @IsOptional() @IsNumber() apparentTemperatureC?: number;
-  @IsOptional() @IsNumber() windGustsKmh?: number;
-  @IsOptional() @IsNumber() visibilityM?: number;
-  @IsOptional() @IsNumber() uvIndex?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) precipitationProbability?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(500) precipitationMm?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(99) weatherCode?: number;
+  @IsOptional() @IsNumber() @Min(-30) @Max(60) temperatureC?: number;
+  @IsOptional() @IsNumber() @Min(-40) @Max(70) apparentTemperatureC?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(300) windGustsKmh?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100_000) visibilityM?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(20) uvIndex?: number;
 }
 
 class RouteDryRunDto {
@@ -77,7 +80,7 @@ class RouteDryRunDto {
   @Type(() => WeatherOverrideDto)
   overrides?: WeatherOverrideDto[];
 
-  /** Recompute and store the route first (calls Mappls). */
+  /** Recompute and STORE the rider's route first (calls Mappls; a failure never replaces a working route). */
   @IsOptional()
   @IsBoolean()
   refixRoute?: boolean;

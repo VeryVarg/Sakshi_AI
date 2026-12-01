@@ -44,6 +44,9 @@ export function validateEnv(env: Record<string, unknown>): Record<string, unknow
   if (str('PUBLIC_BASE_URL') && !str('PUBLIC_BASE_URL').startsWith('https://') && str('NODE_ENV') === 'production') {
     errors.push('PUBLIC_BASE_URL must be https in production (webhook tokens travel in the URL)');
   }
+  if (Boolean(str('MAPMYINDIA_CLIENT_ID')) !== Boolean(str('MAPMYINDIA_CLIENT_SECRET'))) {
+    errors.push('MAPMYINDIA_CLIENT_ID and MAPMYINDIA_CLIENT_SECRET must be set together (Mappls OAuth)');
+  }
   const effort = str('OPENAI_REASONING_EFFORT');
   if (effort && !['none', 'minimal', 'low', 'medium', 'high'].includes(effort)) {
     errors.push('OPENAI_REASONING_EFFORT must be none, minimal, low, medium or high');

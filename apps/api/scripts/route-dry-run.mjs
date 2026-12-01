@@ -60,6 +60,12 @@ if (!d.ok) {
   process.exit(0);
 }
 
+/** "2026-12-02T10:00" (Open-Meteo labels a preceding-hour value by its end) → "09-10". */
+const rainHour = (label) => {
+  if (!label) return '-';
+  const h = Number(label.slice(11, 13));
+  return `${String((h + 23) % 24).padStart(2, '0')}-${String(h).padStart(2, '0')}`;
+};
 const fmt = (v, unit = '') => (v === null || v === undefined ? '-' : `${Math.round(v * 10) / 10}${unit}`);
 console.log(`Day ${d.dayKey} | leaving ${d.leavingTime} | call ${d.callTime}`);
 console.log(`Home:   ${d.home?.formattedAddress ?? '-'} (${d.home?.latitude}, ${d.home?.longitude})`);
@@ -74,13 +80,14 @@ const rep = d.routeReport;
 if (!rep?.used) {
   console.log(`\nRoute weather NOT used (${rep?.reason}). Location-only advice: ${d.advice.kind}`);
 } else {
-  console.log(`\nDeparture ${rep.departureDay} ${rep.leavingTime}\n`);
+  console.log(`\nDeparture ${rep.departureDay} ${rep.leavingTime} | route: ${rep.provider}\n`);
   const rows = rep.points.map((p) => [
     `${p.index}${p.overridden ? '*' : ''}`,
-    p.point.locality ?? '?',
-    `+${p.point.offsetMin}m`,
+    p.locality ?? p.point?.locality ?? '?',
+    `+${p.offsetMin ?? p.point?.offsetMin}m`,
     p.arrivalTime,
-    p.forecastHour.slice(5).replace('T', ' '),
+    p.forecastHour.slice(11),
+    rainHour(p.periodHour),
     fmt(p.weather?.precipitationProbability, '%'),
     fmt(p.weather?.precipitationMm, 'mm'),
     fmt(p.weather?.weatherCode),
@@ -90,12 +97,13 @@ if (!rep?.used) {
     fmt(p.weather?.uvIndex),
     p.issues.join(',') || 'ok',
   ]);
-  const head = ['#', 'locality', 'offset', 'arrive', 'fcst hour', 'rain%', 'rain', 'code', 'feels', 'gust', 'vis', 'uv', 'flagged'];
+  const head = ['#', 'locality', 'offset', 'arrive', 'instant', 'rain hr', 'rain%', 'rain', 'code', 'feels', 'gust', 'vis', 'uv', 'flagged'];
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((row) => String(row[i]).length)));
   const line = (cells) => cells.map((c, i) => String(c).padEnd(widths[i])).join('  ');
   console.log(line(head));
   for (const row of rows) console.log(line(row));
   if (rep.points.some((p) => p.overridden)) console.log('* = fake weather (override)');
+  if (rep.ignoredOverrides?.length) console.log(`! override ignored: this route has no point ${rep.ignoredOverrides.join(', ')} (points 0-${rep.points.length - 1})`);
   console.log(`\nSegments: ${rep.segments.length ? rep.segments.map((s) => `${s.issue} ${s.fromLocality}→${s.toLocality} ${s.fromTime}-${s.toTime}`).join(' | ') : 'none'}`);
   console.log(`Spoken:   ${rep.spoken.length ? rep.spoken.map((s) => `${s.issue} ${s.fromLocality}→${s.toLocality}`).join(' | ') : 'none (route clear)'}`);
   console.log(`Return-ride rain (existing logic): ${d.advice.returnRain ? `${d.advice.returnRain.startHour}:00-${d.advice.returnRain.endHour}:00` : 'none'}`);

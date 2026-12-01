@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { decideAdvice } from '../advice/advice.engine.js';
+import { decideAdvice, type Advice } from '../advice/advice.engine.js';
 import { UpstreamError } from '../common/http.js';
 import { maskPhone } from '../common/phone.js';
 import { istNow, shiftDayKey, toMinuteOfDay } from '../common/time.js';
@@ -14,7 +14,6 @@ import { SchedulesService } from '../schedules/schedules.service.js';
 import { RouteService } from '../route/route.service.js';
 import { composeRouteBody } from '../route/route-weather.js';
 import type { WeatherOverride } from '../route/route.types.js';
-import type { Advice } from '../advice/advice.engine.js';
 import { composeDailyScript } from '../script/daily-script.js';
 import { ScriptPhraser } from '../script/script-phraser.js';
 import { ExotelService, type ExotelStatusPayload } from '../telephony/exotel.service.js';
@@ -223,7 +222,7 @@ export class CallsService {
   ) {
     const now = opts.now ?? new Date();
     if (!rider.location || !rider.leavingTime) return { ok: false as const, reason: 'Rider has not finished set-up' };
-    if (opts.refixRoute) await this.routes.fixRoute(rider, now);
+    if (opts.refixRoute) await this.routes.fixRoute(rider, { force: true, now });
     // The next departure: after today's leaving time, the dry run shows tomorrow's call.
     const local = istNow(now);
     const dayKey = local.minuteOfDay > toMinuteOfDay(rider.leavingTime) ? shiftDayKey(local.dayKey, 1) : local.dayKey;
@@ -258,20 +257,36 @@ export class CallsService {
     };
   }
 
-  /** Route-weather body for today, or null with the fallback reason (location-only advice is then used). */
-  private async routeBody(rider: RiderDocument, advice: Advice, dayKey: string, overrides: WeatherOverride[] = []) {
+  /**
+   * Route-weather body for today, or null with the fallback reason (location-only
+   * advice is then used). Never throws: a route problem must not cost the rider
+   * their call. The report kept on the call log has no coordinates.
+   */
+  private async routeBody(
+    rider: RiderDocument,
+    advice: Advice,
+    dayKey: string,
+    overrides: WeatherOverride[] = [],
+  ): Promise<{ body: string | null; report: Record<string, unknown> }> {
     if (!rider.destination) return { body: null, report: { used: false, reason: 'no_destination' } };
-    const schedule = await this.schedules.findByRider(rider._id);
-    const prep = await this.routes.prepare(rider, schedule?.route, dayKey, overrides);
-    if (!prep.ok) {
-      this.logger.warn(`Route weather not used for ${maskPhone(rider.phone)} (${prep.reason}); location-only advice`);
-      return { body: null, report: { used: false, reason: prep.reason } };
+    try {
+      const schedule = await this.schedules.findByRider(rider._id);
+      const prep = await this.routes.prepare(rider, schedule?.route, dayKey, overrides);
+      if (!prep.ok) {
+        this.logger.warn(`Route weather not used for ${maskPhone(rider.phone)} (${prep.reason}); location-only advice`);
+        return { body: null, report: { used: false, reason: prep.reason } };
+      }
+      const body = composeRouteBody(prep.report.segments, rider.language, advice.returnRain);
+      const points = prep.report.points.map(({ point, ...p }) => ({ ...p, locality: point.locality, offsetMin: point.offsetMin, kind: point.kind }));
+      return {
+        body,
+        report: { used: true, ...prep.report, points, carryRaincoat: prep.report.carryRaincoat || advice.returnRain !== null },
+      };
+    } catch (err) {
+      const reason = `route_error: ${err instanceof Error ? err.message.slice(0, 200) : err}`;
+      this.logger.error(`Route weather crashed for ${maskPhone(rider.phone)} (${reason}); location-only advice`);
+      return { body: null, report: { used: false, reason } };
     }
-    const body = composeRouteBody(prep.report.segments, rider.language, advice.returnRain);
-    return {
-      body,
-      report: { used: true, ...prep.report, carryRaincoat: prep.report.carryRaincoat || advice.returnRain !== null },
-    };
   }
 
   /** What yesterday's weather actually did in the rider's windows, per the provider. */
@@ -370,7 +385,7 @@ export class CallsService {
   /** All logs, for metrics. 30 riders × 30 days is small enough to load. */
   allForMetrics() {
     return this.logModel
-      .find({}, { transcript: 1, riderId: 1, purpose: 1, dayKey: 1, status: 1, outcome: 1, advice: 1, feedbackOnPreviousDay: 1, observedAdviceKind: 1, scheduledCallTime: 1, session: 1 })
+      .find({}, { transcript: 1, riderId: 1, purpose: 1, dayKey: 1, status: 1, outcome: 1, advice: 1, feedbackOnPreviousDay: 1, observedAdviceKind: 1, scheduledCallTime: 1, session: 1, routeReport: 1 })
       .lean()
       .exec();
   }

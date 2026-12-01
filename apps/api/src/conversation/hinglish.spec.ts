@@ -51,6 +51,30 @@ describe('parseTimeOfDay', () => {
     expect(parseTimeOfDay(text)?.hhmm).toBe(expected);
   });
 
+  // Live call, 1 Dec 2026: these took Sakshi 6 tries.
+  it.each([
+    ['Nahi nahi nahi nahi, main aath baje nahi nikalta, main raat ko gyaarah bajkar paanch pe nikalta hoon.', '23:05'],
+    ['Raat ko gyaarah bajkar das minute.', '23:10'],
+    ['Gyarah bajkar das minute.', '11:10'],
+    ['11 baj ke 10', '11:10'],
+    ['Twenty three.', '23:00'],
+    ['Twenty three ten.', '23:10'],
+    ['Sakshi, mera calling ka time tum ten forty eight kar dijiye PM roz ka.', '22:48'],
+    ['seven oh five', '07:05'],
+    ['eleven thirty', '11:30'],
+    ['9 baje nahi, 10 baje', '10:00'],
+    ['raat ko, gyarah nahi, saade gyarah', '23:30'],
+    ['subah nahi, shaam 6 baje', '18:00'],
+  ])('live phrasing: %s -> %s', (text, expected) => {
+    expect(parseTimeOfDay(text)?.hhmm).toBe(expected);
+  });
+
+  it('English number words are not a time unless at least two in a row', () => {
+    expect(parseTimeOfDay('main two wheeler se jaata hoon')).toBeNull();
+    expect(parseTimeOfDay('do din baad')).toBeNull();
+    expect(parseTimeOfDay('nahi')).toBeNull();
+  });
+
   it('flags inferred meridiem', () => {
     expect(parseTimeOfDay('8 baje')?.inferredMeridiem).toBe(true);
     expect(parseTimeOfDay('subah 8 baje')?.inferredMeridiem).toBe(false);

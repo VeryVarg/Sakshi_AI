@@ -15,7 +15,14 @@ export interface RoutePoint {
 /** The rider's route, fixed once at set-up and stored on the schedule. */
 export interface FixedRoute {
   status: 'ok' | 'failed';
-  provider: 'mappls';
+  /** mappls: the road route. approximate: straight line while Mappls is unavailable (repaired later). */
+  provider: 'mappls' | 'approximate';
+  /** Home and office coordinates the route was built for; a mismatch means the route is stale. */
+  from: { latitude: number; longitude: number } | null;
+  to: { latitude: number; longitude: number } | null;
+  /** Consecutive failed Mappls attempts, and when the repair job may try again. */
+  mapplsAttempts: number;
+  nextRetryAt: Date | null;
   /** e.g. "route_adv/biking". */
   profile: string;
   encodedPolyline: string | null;
@@ -36,8 +43,10 @@ export type PointWeather = RouteHourWeather;
 export interface PointReport {
   index: number;
   point: RoutePoint;
-  /** "YYYY-MM-DDTHH:00" IST: the forecast hour used for this point. */
+  /** "YYYY-MM-DDTHH:00" IST: the hour read for instant fields (temperature, feels-like, visibility). */
   forecastHour: string;
+  /** The hour read for preceding-hour fields (rain, rain probability, gusts, UV, weather code). */
+  periodHour: string;
   /** When the rider reaches the point, "HH:mm" IST. */
   arrivalTime: string;
   weather: PointWeather | null;

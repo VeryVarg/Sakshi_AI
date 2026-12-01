@@ -38,7 +38,8 @@ describe('decideAdvice', () => {
 
   it('rain at leaving: raincoat + sandals with window', () => {
     const a = decideAdvice({
-      forecast: forecast({ 9: { precipitationMm: 1.2, precipitationProbability: 70 }, 10: { precipitationMm: 0.8 } }),
+      // Open-Meteo labels rain by the END of its hour: 10:00 = 09:00-10:00.
+      forecast: forecast({ 10: { precipitationMm: 1.2, precipitationProbability: 70 }, 11: { precipitationMm: 0.8 } }),
       dayKey: DAY,
       leavingTime: '08:30',
     });
@@ -49,7 +50,7 @@ describe('decideAdvice', () => {
 
   it('evening only: 5-9 pm default window', () => {
     const a = decideAdvice({
-      forecast: forecast({ 18: { precipitationMm: 9, precipitationProbability: 90 }, 19: { precipitationMm: 4 } }),
+      forecast: forecast({ 19: { precipitationMm: 9, precipitationProbability: 90 }, 20: { precipitationMm: 4 } }),
       dayKey: DAY,
       leavingTime: '08:30',
     });
@@ -58,8 +59,25 @@ describe('decideAdvice', () => {
     expect(a.suggestSandals).toBe(false);
   });
 
+  it('night departure (live case, leaving 23:10): no default 5-9 pm "return" before the rider leaves', () => {
+    const f = forecast({ 18: { precipitationMm: 9, precipitationProbability: 90 } });
+    const a = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '23:10' });
+    expect(a.returnRain).toBeNull();
+    expect(a.kind).toBe('clear');
+    // An afternoon departure whose ride out runs past 5 pm: same.
+    expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '16:00' }).returnRain).toBeNull();
+  });
+
+  it('reads rain by Open-Meteo valid time: the 09:00 value is rain from 08:00 to 09:00', () => {
+    // Leaving 10:30: ride out 10:00-12:30. Rain labelled 10:00 fell 09:00-10:00, before the window.
+    expect(decideAdvice({ forecast: forecast({ 10: { precipitationMm: 3, precipitationProbability: 90 } }), dayKey: DAY, leavingTime: '10:30' }).kind).toBe('clear');
+    // Labelled 11:00 = 10:00-11:00: inside the ride out, spoken as "10 से 11".
+    const a = decideAdvice({ forecast: forecast({ 11: { precipitationMm: 3, precipitationProbability: 90 } }), dayKey: DAY, leavingTime: '10:30' });
+    expect(a.rideOutRain).toMatchObject({ startHour: 10, endHour: 11 });
+  });
+
   it('uses a volunteered return time instead of the default window', () => {
-    const f = forecast({ 15: { precipitationProbability: 80, precipitationMm: 3 } });
+    const f = forecast({ 16: { precipitationProbability: 80, precipitationMm: 3 } });
     expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' }).kind).toBe('clear');
     const a = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30', returnTime: '16:00' });
     expect(a.kind).toBe('rain_return');
@@ -77,7 +95,7 @@ describe('decideAdvice', () => {
 
   it('warns on probability alone at the threshold', () => {
     const a = decideAdvice({
-      forecast: forecast({ 8: { precipitationProbability: 40 } }),
+      forecast: forecast({ 9: { precipitationProbability: 40 } }),
       dayKey: DAY,
       leavingTime: '08:30',
     });
@@ -146,7 +164,7 @@ describe('composeDailyScript', () => {
 
   it('rain at leaving reads the window', () => {
     const a = decideAdvice({
-      forecast: forecast({ 9: { precipitationMm: 1 }, 10: { precipitationMm: 1 } }),
+      forecast: forecast({ 10: { precipitationMm: 1 }, 11: { precipitationMm: 1 } }),
       dayKey: DAY,
       leavingTime: '08:30',
     });
@@ -166,7 +184,7 @@ describe('composeDailyScript', () => {
 
   it('evening-only line', () => {
     const a = decideAdvice({
-      forecast: forecast({ 18: { precipitationMm: 9 }, 19: { precipitationMm: 9 } }),
+      forecast: forecast({ 19: { precipitationMm: 9 }, 20: { precipitationMm: 9 } }),
       dayKey: DAY,
       leavingTime: '08:30',
     });
@@ -177,7 +195,7 @@ describe('composeDailyScript', () => {
       apologizeForMissedCall: false,
       askFeedback: false,
     });
-    expect(s.body).toBe('आज raincoat साथ रखिए। शाम 6 से 8 के बीच तेज़ बारिश हो सकती है। सुबह normal रहेगा।');
+    expect(s.body).toBe('आज raincoat साथ रखिए। शाम 6 से 8 के बीच तेज़ बारिश हो सकती है। जाते वक़्त मौसम ठीक रहेगा।');
   });
 
   it('refuses to phrase a no-data day', () => {
