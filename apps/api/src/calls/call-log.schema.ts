@@ -106,6 +106,14 @@ export class CallLog {
   @Prop({ type: Object, default: null })
   script: DailyScript | null;
 
+  /**
+   * Route weather used for this call: every route point with its forecast
+   * hour, weather, harsh issues, and the merged segments. { used: false,
+   * reason } when the call fell back to location-only advice.
+   */
+  @Prop({ type: Object, default: null })
+  routeReport: Record<string, unknown> | null;
+
   /** Weather recorded for analysis (PRD §6 "record the weather on each call day"). */
   @Prop({ type: Object, default: null })
   weatherSnapshot: Record<string, unknown> | null;

@@ -41,6 +41,14 @@ export class Rider {
   @Prop({ type: RiderLocationSchema, default: null })
   location: RiderLocation | null;
 
+  /** Where the rider rides to (office / college), confirmed on call 1. The route is fixed from location → destination. */
+  @Prop({ type: RiderLocationSchema, default: null })
+  destination: RiderLocation | null;
+
+  /** set: confirmed; failed: not understood after 2 retries (old location-only behaviour, flagged). */
+  @Prop({ type: String, enum: ['set', 'failed', null], default: null })
+  destinationStatus: 'set' | 'failed' | null;
+
   /** "HH:mm" IST. */
   @Prop({ type: String, default: null })
   leavingTime: string | null;

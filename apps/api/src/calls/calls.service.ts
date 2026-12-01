@@ -4,13 +4,17 @@ import { Model, Types } from 'mongoose';
 import { decideAdvice } from '../advice/advice.engine.js';
 import { UpstreamError } from '../common/http.js';
 import { maskPhone } from '../common/phone.js';
-import { istNow, shiftDayKey } from '../common/time.js';
-import { classifyProviderOutcome } from '../riders/rider-state.js';
+import { istNow, shiftDayKey, toMinuteOfDay } from '../common/time.js';
+import { decideCallOutcome } from '../riders/rider-state.js';
 import { RidersService } from '../riders/riders.service.js';
 import type { RiderDocument } from '../riders/schemas/rider.schema.js';
 import { SarvamService } from '../sarvam/sarvam.service.js';
 import { ConversationsService } from '../conversation/conversations.service.js';
 import { SchedulesService } from '../schedules/schedules.service.js';
+import { RouteService } from '../route/route.service.js';
+import { composeRouteBody } from '../route/route-weather.js';
+import type { WeatherOverride } from '../route/route.types.js';
+import type { Advice } from '../advice/advice.engine.js';
 import { composeDailyScript } from '../script/daily-script.js';
 import { ScriptPhraser } from '../script/script-phraser.js';
 import { ExotelService, type ExotelStatusPayload } from '../telephony/exotel.service.js';
@@ -35,6 +39,7 @@ export class CallsService {
     private readonly phraser: ScriptPhraser,
     private readonly schedules: SchedulesService,
     private readonly conversations: ConversationsService,
+    private readonly routes: RouteService,
   ) {}
 
   /**
@@ -115,23 +120,27 @@ export class CallsService {
       yesterday.observedAdviceKind = this.observedKind(fetched.forecast, yesterday.dayKey, rider);
       await yesterday.save();
     }
-    const askFeedback = yesterday?.outcome === 'listened' && yesterday.advice?.carryRaincoat === true;
+    // A route-weather day asks feedback when the route said raincoat; a location-only day when the advice did.
+    const yRoute = yesterday?.routeReport as { used?: boolean; carryRaincoat?: boolean } | null | undefined;
+    const carriedYesterday = yRoute?.used ? yRoute.carryRaincoat === true : yesterday?.advice?.carryRaincoat === true;
+    const askFeedback = yesterday?.outcome === 'listened' && carriedYesterday;
 
-    const script = await this.phraser.phrase(
-      composeDailyScript({
-        advice,
-        language: rider.language,
-        answeredCallCount: rider.answeredCallCount,
-        apologizeForMissedCall: this.apologyFor(rider, dayKey),
-        askFeedback,
-      }),
+    const route = await this.routeBody(rider, advice, dayKey);
+    const composed = composeDailyScript({
       advice,
-      rider.language,
-    );
+      language: rider.language,
+      answeredCallCount: rider.answeredCallCount,
+      apologizeForMissedCall: this.apologyFor(rider, dayKey),
+      askFeedback,
+      bodyOverride: route.body ?? undefined,
+    });
+    // Route lines are templates only: the LLM re-wording and its verifier are built for location advice.
+    const script = route.body ? composed : await this.phraser.phrase(composed, advice, rider.language);
 
     log.set({
       advice,
       script,
+      routeReport: route.report,
       forecastSource: fetched.forecast.source,
       weatherSnapshot: this.snapshot(fetched.forecast, dayKey, rider),
       status: 'dialing',
@@ -199,24 +208,70 @@ export class CallsService {
 
   /** Today's advice and script for a rider, without dialing or writing anything (testing/ops). */
   async previewDaily(rider: RiderDocument, now: Date = new Date()) {
+    return this.dryRun(rider, { now, phrase: true });
+  }
+
+  /**
+   * The daily call as it would be made now, without dialing or writing a call
+   * log: route points, the weather used at each, flagged points, segments and
+   * the exact script. `overrides` fake weather at given points (testing the
+   * harsh path). `refixRoute` recomputes and stores the rider's route first.
+   */
+  async dryRun(
+    rider: RiderDocument,
+    opts: { now?: Date; overrides?: WeatherOverride[]; refixRoute?: boolean; phrase?: boolean } = {},
+  ) {
+    const now = opts.now ?? new Date();
     if (!rider.location || !rider.leavingTime) return { ok: false as const, reason: 'Rider has not finished set-up' };
-    const { dayKey } = istNow(now);
+    if (opts.refixRoute) await this.routes.fixRoute(rider, now);
+    // The next departure: after today's leaving time, the dry run shows tomorrow's call.
+    const local = istNow(now);
+    const dayKey = local.minuteOfDay > toMinuteOfDay(rider.leavingTime) ? shiftDayKey(local.dayKey, 1) : local.dayKey;
     const fetched = await this.forecasts.getForCall(rider.location, now);
     if (!fetched.ok) return { ok: false as const, reason: 'No forecast data: this would be a silent day', attempts: fetched.attempts };
     const advice = decideAdvice({ forecast: fetched.forecast, dayKey, leavingTime: rider.leavingTime, returnTime: rider.returnTime });
     if (advice.kind === 'no_data') return { ok: false as const, reason: 'No forecast for today: silent day' };
-    const script = await this.phraser.phrase(
-      composeDailyScript({
-        advice,
-        language: rider.language,
-        answeredCallCount: rider.answeredCallCount,
-        apologizeForMissedCall: this.apologyFor(rider, dayKey),
-        askFeedback: false,
-      }),
+    const route = await this.routeBody(rider, advice, dayKey, opts.overrides);
+    const composed = composeDailyScript({
       advice,
-      rider.language,
-    );
-    return { ok: true as const, dayKey, forecastSource: fetched.forecast.source, advice, script, weather: this.snapshot(fetched.forecast, dayKey, rider) };
+      language: rider.language,
+      answeredCallCount: rider.answeredCallCount,
+      apologizeForMissedCall: this.apologyFor(rider, dayKey),
+      askFeedback: false,
+      bodyOverride: route.body ?? undefined,
+    });
+    const script = route.body || !opts.phrase ? composed : await this.phraser.phrase(composed, advice, rider.language);
+    const schedule = await this.schedules.findByRider(rider._id);
+    return {
+      ok: true as const,
+      dayKey,
+      home: rider.location,
+      office: rider.destination,
+      leavingTime: rider.leavingTime,
+      callTime: rider.callTime,
+      route: schedule?.route ?? null,
+      routeReport: route.report,
+      forecastSource: fetched.forecast.source,
+      advice,
+      script,
+      weather: this.snapshot(fetched.forecast, dayKey, rider),
+    };
+  }
+
+  /** Route-weather body for today, or null with the fallback reason (location-only advice is then used). */
+  private async routeBody(rider: RiderDocument, advice: Advice, dayKey: string, overrides: WeatherOverride[] = []) {
+    if (!rider.destination) return { body: null, report: { used: false, reason: 'no_destination' } };
+    const schedule = await this.schedules.findByRider(rider._id);
+    const prep = await this.routes.prepare(rider, schedule?.route, dayKey, overrides);
+    if (!prep.ok) {
+      this.logger.warn(`Route weather not used for ${maskPhone(rider.phone)} (${prep.reason}); location-only advice`);
+      return { body: null, report: { used: false, reason: prep.reason } };
+    }
+    const body = composeRouteBody(prep.report.segments, rider.language, advice.returnRain);
+    return {
+      body,
+      report: { used: true, ...prep.report, carryRaincoat: prep.report.carryRaincoat || advice.returnRain !== null },
+    };
   }
 
   /** What yesterday's weather actually did in the rider's windows, per the provider. */
@@ -256,8 +311,17 @@ export class CallsService {
     const existing = await this.logModel.findOne(filter).exec();
     if (!existing || existing.purpose !== 'daily') return;
 
-    const talk = ExotelService.talkSeconds(payload);
-    const outcome = existing.noHello ? 'no_hello' : classifyProviderOutcome(String(payload.Status ?? ''), talk);
+    const turns = existing.transcript ?? [];
+    const riderAnswered = existing.status === 'answered' || turns.some((t) => t.role === 'rider');
+    const sessionSeconds = turns.length >= 2 ? Math.round((new Date(turns[turns.length - 1].at).getTime() - new Date(turns[0].at).getTime()) / 1000) : null;
+    const { outcome, talkSeconds: talk } = decideCallOutcome({
+      providerStatus: String(payload.Status ?? ''),
+      providerTalkSeconds: ExotelService.talkSeconds(payload),
+      noHello: existing.noHello,
+      riderAnswered,
+      sessionSeconds,
+    });
+    this.logger.log(`Exotel status for call ${existing.id}: ${ExotelService.summarize(payload)} answered=${riderAnswered} → ${outcome} (${talk ?? '-'} s)`);
 
     const updated = await this.logModel
       .findOneAndUpdate(

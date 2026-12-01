@@ -23,6 +23,8 @@ export interface DailyScriptInput {
   apologizeForMissedCall: 'yesterday' | 'earlier' | false;
   /** Yesterday's advice was non-trivial, so ask whether it held. */
   askFeedback: boolean;
+  /** Route-weather body (v1); replaces the location-only advice body when the rider has a fixed route. */
+  bodyOverride?: string;
 }
 
 export interface DailyScript {
@@ -55,14 +57,14 @@ function partOfDay(hour: number, lang: Language): string {
   return 'रात';
 }
 
-function span(w: RainWindow, lang: Language): string {
+export function span(w: RainWindow, lang: Language): string {
   const from = clock(w.startHour);
   const to = clock(w.endHour);
   const when = partOfDay(w.startHour, lang);
   return lang === 'english' ? `between ${from} and ${to} ${when}` : `${when} ${from} से ${to} के बीच`;
 }
 
-function rainWord(i: RainIntensity, lang: Language): string {
+export function rainWord(i: RainIntensity, lang: Language): string {
   if (lang === 'english') return i === 'heavy' ? 'heavy rain' : i === 'light' ? 'light rain' : 'rain';
   return i === 'heavy' ? 'तेज़ बारिश' : i === 'light' ? 'हल्की बारिश' : 'बारिश';
 }
@@ -151,7 +153,7 @@ export function composeDailyScript(input: DailyScriptInput): DailyScript {
       ? ` Sorry, ${when === 'yesterday' ? 'कल' : 'पिछली बार'} call नहीं कर पाई। पर आज का दिन खराब नहीं होने दूँगी।`
       : ` Sorry I couldn't call ${when === 'yesterday' ? 'yesterday' : 'last time'}.`;
   const opening = `${intro}${apology}`;
-  const body = composeAdviceBody(input.advice, input.language);
+  const body = input.bodyOverride ?? composeAdviceBody(input.advice, input.language);
   const feedbackQuestion = input.askFeedback
     ? hi
       ? 'कल forecast में बारिश थी। भीगे तो नहीं?'

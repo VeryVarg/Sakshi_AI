@@ -22,7 +22,7 @@ import { verifyFreeReply } from '../script/free-reply.js';
  */
 
 export type DialogMode = 'onboarding' | 'resume' | 'requests' | 'daily';
-export type Slot = 'location' | 'leaving' | 'days' | 'call_time' | 'new_location' | 'new_call_time';
+export type Slot = 'location' | 'destination' | 'leaving' | 'days' | 'call_time' | 'new_location' | 'new_call_time';
 
 export interface Session {
   mode: DialogMode;
@@ -33,6 +33,8 @@ export interface Session {
   consentAsks: number;
   draft: {
     location?: GeocodedLocation;
+    destination?: GeocodedLocation;
+    pendingDestination?: GeocodedLocation;
     leavingTime?: string;
     activeDays?: number[];
     callTime?: string;
@@ -76,6 +78,10 @@ export interface DialogPorts {
   /** Understands a turn in context (the service adds history, profile and mode). */
   classifyRequest(text: string, ctx: { feedbackAsked: boolean; currentQuestion?: string | null }): Promise<ClassifiedRequest>;
   saveLocation(loc: GeocodedLocation): Promise<void>;
+  /** Office / college the rider rides to (v1 route weather). */
+  saveDestination(loc: GeocodedLocation): Promise<void>;
+  /** Destination not understood after 2 retries: old location-only behaviour, rider flagged. */
+  markDestinationFailed(): Promise<void>;
   optIn(
     schedule: { leavingTime: string; callTime: string; activeDays: number[] },
     evidence: { prompt: string | null; utterance: string; valueDelivered?: boolean },
@@ -310,6 +316,10 @@ export class DialogEngine {
         return this.onLocation(text, 'location');
       case 'confirm_location':
         return this.onConfirmLocation(text);
+      case 'ask_destination':
+        return this.onDestination(text);
+      case 'confirm_destination':
+        return this.onConfirmDestination(text);
       case 'ask_leaving':
         return this.onLeaving(text);
       case 'confirm_leaving':
@@ -368,6 +378,7 @@ export class DialogEngine {
     const l = this.l;
     const ladders: Record<Slot, [string, string, string]> = {
       location: [Lines.askLocationAgain(l), Lines.locationChoices(l), Lines.locationLastTry(l)],
+      destination: [Lines.askDestinationAgain(l), Lines.askDestinationAgain(l), Lines.askDestinationAgain(l)],
       new_location: [Lines.askNewPlace(l), Lines.locationChoices(l), Lines.locationLastTry(l)],
       leaving: [Lines.leavingRephrase(l), Lines.leavingChoices(l), Lines.leavingLastTry(l)],
       days: [Lines.daysRephrase(l), Lines.daysChoices(l), Lines.daysChoices(l)],
@@ -427,8 +438,8 @@ export class DialogEngine {
       const forecast = await this.ports.forecastNow(loc);
       const value = forecast ? Lines.value(this.l, loc.area, feltCondition(forecast)) : null;
       this.s.draft.valueDelivered = value !== null && forecast?.current !== null;
-      this.s.state = 'ask_leaving';
-      return this.ask([...(value ? [value] : []), Lines.askLeaving(this.l)]);
+      this.s.state = 'ask_destination';
+      return this.ask([...(value ? [value] : []), Lines.askDestination(this.l)]);
     }
     if (yn === 'no' || yn === 'unsure') {
       this.s.attempts.location = (this.s.attempts.location ?? 0) + 1;
@@ -437,6 +448,43 @@ export class DialogEngine {
     }
     // Neither yes nor no: they probably said the place again, differently.
     return this.onLocation(text, 'location');
+  }
+
+  // v1: where the rider rides to. The route is fixed from it after opt-in.
+  private async onDestination(text: string): Promise<DialogReply> {
+    const place = await this.ports.extractPlace(text);
+    const geo = place ? await this.ports.geocode(place, this.s.draft.location?.city ?? this.ports.pilotCity) : null;
+    if (!geo) return place ? this.retryDestination() : this.bridge(text, () => this.retryDestination());
+    this.s.draft.pendingDestination = geo;
+    this.s.state = 'confirm_destination';
+    return this.ask([Lines.confirmLocation(this.l, geo.label)]);
+  }
+
+  private async onConfirmDestination(text: string): Promise<DialogReply> {
+    const yn = parseYesNo(text);
+    if (yn === 'yes') {
+      const loc = this.s.draft.pendingDestination!;
+      this.s.draft.destination = loc;
+      await this.ports.saveDestination(loc);
+      this.s.state = 'ask_leaving';
+      return this.ask([Lines.askLeaving(this.l)]);
+    }
+    if (yn === 'no' || yn === 'unsure') return this.retryDestination();
+    // Neither yes nor no: they probably said the place again.
+    return this.onDestination(text);
+  }
+
+  /** Re-ask up to 2 times; then carry on without a destination (location-only calls) and flag the rider. */
+  private async retryDestination(): Promise<DialogReply> {
+    const n = (this.s.attempts.destination = (this.s.attempts.destination ?? 0) + 1);
+    if (n <= 2) {
+      this.s.state = 'ask_destination';
+      return this.ask([Lines.askDestinationAgain(this.l)]);
+    }
+    if (!this.s.flags.includes('destination_failed')) this.s.flags.push('destination_failed');
+    await this.ports.markDestinationFailed();
+    this.s.state = 'ask_leaving';
+    return this.ask([Lines.noProblem(this.l), Lines.askLeaving(this.l)]);
   }
 
   private async onLeaving(text: string): Promise<DialogReply> {

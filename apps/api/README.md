@@ -48,6 +48,9 @@ service and plays 8 kHz Sarvam TTS back on the Voicebot stream.
 | `consent_records` | consent action | opt-in, resume, opt-out (append-only) |
 | `forecast_cache` | forecast grid cell | forecast fetch |
 
+Route weather (v1): `riders.destination`, `schedules.route` and `call_logs.routeReport`.
+See [docs/route-weather.md](docs/route-weather.md) for the flow, config constants and the dry-run tool.
+
 `schedules` and `conversations` backfill themselves from `riders` and `call_logs`
 on boot. `users`, `journeys` and `feedbacks` come from the earlier prototype
 and are no longer used.

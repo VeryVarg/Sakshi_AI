@@ -29,7 +29,7 @@ function ports(classify: (t: string, ctx: { currentQuestion?: string | null }) =
     extractTime: async (t: string) => parseTimeOfDay(t)?.hhmm ?? null,
     extractDays: async () => null,
     classifyRequest: async (t: string, ctx: { currentQuestion?: string | null }) => classify(t, ctx),
-    saveLocation: noop, optIn: noop, optOut: noop, pause: noop, setCallTime: noop, setLeavingAndCallTime: noop,
+    saveLocation: noop, saveDestination: noop, markDestinationFailed: noop, optIn: noop, optOut: noop, pause: noop, setCallTime: noop, setLeavingAndCallTime: noop,
     setReturnTime: noop, setLanguage: noop, recordFeedback: noop,
     recordRequest: async (type: string) => void seen.push(type),
     flag: noop,

@@ -29,6 +29,8 @@ import { ConsentRecord, ConsentRecordSchema } from './riders/schemas/consent.sch
 import { Rider, RiderSchema } from './riders/schemas/rider.schema.js';
 import { SarvamModule } from './sarvam/sarvam.module.js';
 import { Schedule, ScheduleSchema } from './schedules/schedule.schema.js';
+import { MapplsRouteClient } from './route/mappls-route.client.js';
+import { RouteService } from './route/route.service.js';
 import { SchedulesService } from './schedules/schedules.service.js';
 import { ExotelStreamGateway } from './telephony/exotel-stream.gateway.js';
 import { ExotelService } from './telephony/exotel.service.js';
@@ -45,6 +47,8 @@ export const APP_PROVIDERS = [
   RidersService,
   SchedulesService,
   ConversationsService,
+  MapplsRouteClient,
+  RouteService,
   CallsService,
   DispatcherService,
   ExotelService,

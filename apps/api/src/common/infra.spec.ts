@@ -120,6 +120,12 @@ describe('ExotelService.talkSeconds', () => {
     expect(ExotelService.talkSeconds({ Legs: [{ OnCallDuration: 9 }] })).toBe(9);
     expect(ExotelService.talkSeconds({})).toBeNull();
   });
+
+  it('takes the largest duration: a single-leg call reports conversation 0 but the leg was on the call (1 Dec test call)', () => {
+    expect(ExotelService.talkSeconds({ ConversationDuration: 0, Legs: [{ OnCallDuration: 32 }] })).toBe(32);
+    expect(ExotelService.talkSeconds({ ConversationDuration: '21', Legs: [{ Leg: { OnCallDuration: 32 } }, { Leg: { OnCallDuration: 21 } }] })).toBe(32);
+    expect(ExotelService.talkSeconds({ ConversationDuration: '0' })).toBe(0);
+  });
 });
 
 describe('validateEnv', () => {

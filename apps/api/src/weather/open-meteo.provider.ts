@@ -30,6 +30,34 @@ interface OpenMeteoResponse {
   };
 }
 
+/** Hourly fields read for every route point (v1 route weather). */
+export const ROUTE_HOURLY_FIELDS = [
+  'precipitation_probability',
+  'precipitation',
+  'weather_code',
+  'temperature_2m',
+  'apparent_temperature',
+  'wind_gusts_10m',
+  'visibility',
+  'uv_index',
+] as const;
+
+interface RouteHourlyResponse {
+  hourly?: { time: string[] } & Partial<Record<(typeof ROUTE_HOURLY_FIELDS)[number], Array<number | null>>>;
+}
+
+/** One hour of route weather at one point (wind in km/h, visibility in m). */
+export interface RouteHourWeather {
+  precipitationProbability: number | null;
+  precipitationMm: number | null;
+  weatherCode: number | null;
+  temperatureC: number | null;
+  apparentTemperatureC: number | null;
+  windGustsKmh: number | null;
+  visibilityM: number | null;
+  uvIndex: number | null;
+}
+
 /**
  * Open-Meteo hourly forecast (PRD §2). The free endpoint is for
  * non-commercial use; set OPEN_METEO_API_KEY to use the commercial
@@ -70,6 +98,47 @@ export class OpenMeteoProvider implements ForecastProvider {
   async fetch(coords: Coordinates, opts: FetchRetryOptions = {}): Promise<Forecast> {
     const data = await fetchJsonWithRetry<OpenMeteoResponse>(this.buildUrl(coords), {}, { timeoutMs: 4000, retries: 2, ...opts });
     return OpenMeteoProvider.parse(data, new Date());
+  }
+
+  /**
+   * Hourly route weather for many points in ONE request (Open-Meteo accepts
+   * comma-separated coordinates and returns one result per point, in order).
+   * Two forecast days cover a ride that crosses midnight.
+   */
+  async fetchPoints(points: Coordinates[], opts: FetchRetryOptions = {}): Promise<Array<Map<string, RouteHourWeather>>> {
+    if (!points.length) return [];
+    const url = new URL(this.apiKey ? 'https://customer-api.open-meteo.com/v1/forecast' : 'https://api.open-meteo.com/v1/forecast');
+    url.searchParams.set('latitude', points.map((p) => p.latitude.toFixed(4)).join(','));
+    url.searchParams.set('longitude', points.map((p) => p.longitude.toFixed(4)).join(','));
+    url.searchParams.set('hourly', ROUTE_HOURLY_FIELDS.join(','));
+    url.searchParams.set('timezone', IST_TIME_ZONE);
+    url.searchParams.set('forecast_days', '2');
+    if (this.apiKey) url.searchParams.set('apikey', this.apiKey);
+    const data = await fetchJsonWithRetry<RouteHourlyResponse | RouteHourlyResponse[]>(url, {}, { timeoutMs: 5000, retries: 2, ...opts });
+    const list = Array.isArray(data) ? data : [data];
+    if (list.length !== points.length) throw new Error(`Open-Meteo returned ${list.length} results for ${points.length} points`);
+    return list.map((d) => OpenMeteoProvider.parseRouteHourly(d));
+  }
+
+  static parseRouteHourly(d: RouteHourlyResponse): Map<string, RouteHourWeather> {
+    const h = d.hourly;
+    if (!h?.time?.length) throw new Error('Open-Meteo response has no hourly data');
+    const at = (arr: Array<number | null> | undefined, i: number) => (arr?.[i] ?? null);
+    return new Map(
+      h.time.map((time, i) => [
+        time,
+        {
+          precipitationProbability: at(h.precipitation_probability, i),
+          precipitationMm: at(h.precipitation, i),
+          weatherCode: at(h.weather_code, i),
+          temperatureC: at(h.temperature_2m, i),
+          apparentTemperatureC: at(h.apparent_temperature, i),
+          windGustsKmh: at(h.wind_gusts_10m, i),
+          visibilityM: at(h.visibility, i),
+          uvIndex: at(h.uv_index, i),
+        },
+      ]),
+    );
   }
 
   static parse(data: OpenMeteoResponse, fetchedAt: Date): Forecast {

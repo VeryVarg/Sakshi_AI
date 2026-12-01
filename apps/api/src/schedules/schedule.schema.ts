@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
+import type { FixedRoute } from '../route/route.types.js';
 
 export type ScheduleDocument = HydratedDocument<Schedule>;
 
@@ -83,6 +84,14 @@ export class Schedule {
    */
   @Prop({ type: Date, default: null })
   nextCallAt: Date | null;
+
+  /**
+   * The rider's fixed route (Mappls two-wheeler route, sampled every ~10 min
+   * of travel), set once at set-up by RouteService. Never spoken about.
+   * Null: no destination, so the old location-only call is used.
+   */
+  @Prop({ type: Object, default: null })
+  route: FixedRoute | null;
 
   /** The opt-in/resume consent record that authorises calling this number. */
   @Prop({ type: Types.ObjectId, ref: 'ConsentRecord', default: null })

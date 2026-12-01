@@ -83,7 +83,7 @@ describe('#7 and #10 in the dialog', () => {
     extractTime: async () => null,
     extractDays: async () => null,
     classifyRequest: async () => ({ intent: 'change_leaving_time', time: null, place: null }),
-    saveLocation: noop, optIn: noop, optOut: noop, pause: noop, setCallTime: noop, setReturnTime: noop, setLanguage: noop,
+    saveLocation: noop, saveDestination: noop, markDestinationFailed: noop, optIn: noop, optOut: noop, pause: noop, setCallTime: noop, setReturnTime: noop, setLanguage: noop,
     setLeavingAndCallTime: async (...a: unknown[]) => void recorded.push(a),
     recordFeedback: async (l: unknown) => void recorded.push(l),
     recordRequest: noop, flag: noop,

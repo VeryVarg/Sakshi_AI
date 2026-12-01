@@ -94,6 +94,12 @@ export const Lines = {
     felt
       ? pick(l, `अच्छा, आप ${area} में रहते हैं! वहाँ तो अभी ${FELT_HI[felt]} ना।`, `Got it, ${area}! ${FELT_EN[felt]}.`)
       : pick(l, `अच्छा, आप ${area} में रहते हैं!`, `Got it, ${area}!`),
+  // Step 3b (v1): where the rider rides to.
+  askDestination: (l: L) =>
+    pick(l, 'और आप रोज़ कहाँ जाते हैं? Office या college का area बताइए।', 'And where do you ride to every day? Tell me the area of your office or college.'),
+  askDestinationAgain: (l: L) =>
+    pick(l, 'तो कहाँ जाते हैं? Office या college का area और शहर बताइए।', 'So where do you ride to? Tell me the area and the city.'),
+  noProblem: (l: L) => pick(l, 'कोई बात नहीं।', 'No problem.'),
   // Step 4.
   askLeaving: (l: L) => pick(l, 'वैसे आप सुबह कितने बजे निकलते हैं?', 'What time do you usually leave in the morning?'),
   leavingRephrase: (l: L) =>

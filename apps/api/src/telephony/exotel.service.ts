@@ -15,7 +15,8 @@ export interface ExotelStatusPayload {
   EventType?: string;
   CustomField?: string;
   ConversationDuration?: string | number;
-  Legs?: Array<{ OnCallDuration?: string | number; Status?: string }>;
+  /** Status callbacks send Legs[i].OnCallDuration; the call-details API wraps it as Legs[i].Leg.OnCallDuration. */
+  Legs?: Array<{ OnCallDuration?: string | number; Status?: string; Leg?: { OnCallDuration?: string | number } }>;
   [key: string]: unknown;
 }
 
@@ -99,13 +100,24 @@ export class ExotelService {
     }
   }
 
-  /** Talk time in seconds from a status callback, tolerant of payload variants. */
+  /**
+   * Talk time in seconds from a status callback, tolerant of payload variants.
+   * The largest reported duration wins: a single-leg call into our voice flow
+   * reports ConversationDuration 0 while the rider's leg was on the call for
+   * 30 s (1 Dec test call), which used to be read as a ring-out.
+   */
   static talkSeconds(p: ExotelStatusPayload): number | null {
-    const candidates = [p.ConversationDuration, p.Legs?.[0]?.OnCallDuration];
-    for (const c of candidates) {
-      const n = Number(c);
-      if (c !== undefined && c !== null && c !== '' && Number.isFinite(n)) return n;
-    }
-    return null;
+    const candidates = [p.ConversationDuration, ...(p.Legs ?? []).flatMap((l) => [l?.OnCallDuration, l?.Leg?.OnCallDuration])];
+    const values = candidates
+      .filter((c) => c !== undefined && c !== null && c !== '')
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    return values.length ? Math.max(...values) : null;
+  }
+
+  /** The callback fields that decide the outcome, for the log (no phone numbers). */
+  static summarize(p: ExotelStatusPayload): string {
+    const legs = (p.Legs ?? []).map((l) => `${l?.Status ?? '-'}/${l?.OnCallDuration ?? l?.Leg?.OnCallDuration ?? '-'}s`).join(',');
+    return `status=${p.Status ?? '-'} event=${p.EventType ?? '-'} conversation=${p.ConversationDuration ?? '-'}s legs=[${legs}]`;
   }
 }

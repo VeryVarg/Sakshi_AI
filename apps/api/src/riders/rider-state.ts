@@ -51,6 +51,31 @@ export function applyCallOutcome(state: RiderCallState, outcome: CallOutcome): O
   };
 }
 
+/**
+ * Final outcome of a daily call. Our own voice session is the strongest
+ * signal: once it heard the rider, the call was answered, whatever the
+ * provider's duration fields say.
+ */
+export function decideCallOutcome(input: {
+  providerStatus: string;
+  providerTalkSeconds: number | null;
+  noHello: boolean;
+  /** Our session started (the rider said hello) or heard a rider turn. */
+  riderAnswered: boolean;
+  /** Seconds from the first to the last turn our session recorded. */
+  sessionSeconds: number | null;
+}): { outcome: CallOutcome; talkSeconds: number | null } {
+  const talk = [input.providerTalkSeconds, input.riderAnswered ? input.sessionSeconds : null]
+    .filter((n): n is number => n !== null)
+    .reduce<number | null>((a, b) => (a === null ? b : Math.max(a, b)), null);
+  if (input.noHello) return { outcome: 'no_hello', talkSeconds: talk };
+  const provider = classifyProviderOutcome(input.providerStatus, talk);
+  if (provider === 'ring_out' && input.riderAnswered) {
+    return { outcome: (talk ?? 0) > 15 ? 'listened' : 'hung_up_under_15s', talkSeconds: talk };
+  }
+  return { outcome: provider, talkSeconds: talk };
+}
+
 /** Exotel terminal status + talk time → PRD failure bucket. */
 export function classifyProviderOutcome(providerStatus: string, talkSeconds: number | null): CallOutcome {
   const s = providerStatus.toLowerCase();

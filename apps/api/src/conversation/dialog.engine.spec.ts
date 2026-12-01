@@ -13,6 +13,18 @@ const ANDHERI: GeocodedLocation = {
   city: 'Mumbai',
 };
 
+const BKC: GeocodedLocation = {
+  label: 'Bandra Kurla Complex, Mumbai',
+  area: 'Bandra Kurla Complex',
+  formattedAddress: 'Bandra Kurla Complex, Bandra East, Mumbai, Maharashtra, India',
+  latitude: 19.065,
+  longitude: 72.868,
+  city: 'Mumbai',
+};
+
+/** Start area confirmed, then the destination (v1), then the existing questions. */
+const SETUP = ['Andheri East', 'haan', 'BKC', 'haan'];
+
 const RAINY_NOW: Forecast = {
   source: 'open-meteo',
   resolution: 'hourly',
@@ -35,7 +47,7 @@ function makePorts(overrides: Partial<DialogPorts> = {}) {
     pilotCity: 'Mumbai',
     // 2026-11-30 20:00 IST, a Monday.
     now: () => new Date('2026-11-30T14:30:00Z'),
-    geocode: async (place) => (/andheri/i.test(place) ? ANDHERI : null),
+    geocode: async (place) => (/andheri/i.test(place) ? ANDHERI : /bkc|bandra/i.test(place) ? BKC : null),
     forecastNow: async () => RAINY_NOW,
     todaysAdviceBody: async () => 'Aaj kuch lene ki zaroorat nahi. 24 degree, baarish nahi. Aaram se nikliye.',
     extractPlace: async (t) => (t.split(' ').length <= 4 ? t : null),
@@ -48,6 +60,8 @@ function makePorts(overrides: Partial<DialogPorts> = {}) {
           ? { intent: 'change_call_time', time: parseTimeOfDay(t)?.hhmm ?? null, place: null }
           : { intent: 'nothing', time: null, place: null },
     saveLocation: record('saveLocation'),
+    saveDestination: record('saveDestination'),
+    markDestinationFailed: record('markDestinationFailed'),
     optIn: record('optIn'),
     optOut: record('optOut'),
     pause: record('pause'),
@@ -70,7 +84,7 @@ async function run(engine: DialogEngine, utterances: string[]) {
 }
 
 describe('call 1 onboarding', () => {
-  it('happy path: location → value → leaving → days → yes → opt-in', async () => {
+  it('happy path: location → value → destination → leaving → days → yes → opt-in', async () => {
     const { ports, calls } = makePorts();
     const session = newSession('onboarding', 'hinglish');
     const engine = new DialogEngine(session, null, ports);
@@ -81,16 +95,21 @@ describe('call 1 onboarding', () => {
     expect(intro.say[0]).toContain('AI assistant');
     expect(intro.say[1]).toBe('आप Mumbai में किस area में रहते हैं?');
 
-    const r = await run(engine, ['Andheri East', 'haan', 'saade aath', 'haan', 'sunday ko nahi', 'haan', 'haan theek hai']);
+    const r = await run(engine, [...SETUP, 'saade aath', 'haan', 'sunday ko nahi', 'haan', 'haan theek hai']);
     expect(r[0].say).toEqual(['Andheri East, Mumbai, सही है?']);
     expect(r[1].say[0]).toBe('अच्छा, आप Andheri East में रहते हैं! वहाँ तो अभी बारिश हो रही होगी ना।');
-    expect(r[1].say[1]).toBe('वैसे आप सुबह कितने बजे निकलते हैं?');
-    expect(r[2].say).toEqual(['साढ़े आठ बजे?']);
-    expect(r[3].say[0]).toContain('रोज़ office जाते time');
-    expect(r[4].say).toEqual(['तो Sunday छोड़ के रोज़, सही?']);
-    expect(r[5].say[0]).toContain('आठ बजे');
-    expect(r[6].next).toBe('hangup');
-    expect(r[6].say[0]).toContain('कल सुबह आठ बजे बात करते हैं');
+    expect(r[1].say[1]).toBe('और आप रोज़ कहाँ जाते हैं? Office या college का area बताइए।');
+    expect(r[2].say).toEqual(['Bandra Kurla Complex, Mumbai, सही है?']);
+    expect(r[3].say).toEqual(['वैसे आप सुबह कितने बजे निकलते हैं?']);
+    expect(r[4].say).toEqual(['साढ़े आठ बजे?']);
+    expect(r[5].say[0]).toContain('रोज़ office जाते time');
+    expect(r[6].say).toEqual(['तो Sunday छोड़ के रोज़, सही?']);
+    expect(r[7].say[0]).toContain('आठ बजे');
+    expect(r[8].next).toBe('hangup');
+    expect(r[8].say[0]).toContain('कल सुबह आठ बजे बात करते हैं');
+
+    expect(calls.saveLocation).toHaveLength(1);
+    expect(calls.saveDestination).toEqual([[BKC]]);
 
     expect(calls.optIn).toHaveLength(1);
     const [schedule, evidence, action] = calls.optIn[0] as [Record<string, unknown>, Record<string, unknown>, string];
@@ -107,7 +126,7 @@ describe('call 1 onboarding', () => {
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
     const r = await run(engine, ['Andheri East', 'haan']);
-    expect(r[1].say).toEqual(['वैसे आप सुबह कितने बजे निकलते हैं?']);
+    expect(r[1].say).toEqual(['और आप रोज़ कहाँ जाते हैं? Office या college का area बताइए।']);
   });
 
   it('"dekhte hain" is not consent; asked once more, then closes without opt-in', async () => {
@@ -115,9 +134,9 @@ describe('call 1 onboarding', () => {
     const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
-    const r = await run(engine, ['Andheri East', 'haan', '8 baje', 'haan', 'haan', 'dekhte hain', 'pata nahi']);
-    expect(r[5].say[0]).toContain('बस हाँ या ना');
-    expect(r[6].next).toBe('hangup');
+    const r = await run(engine, [...SETUP, '8 baje', 'haan', 'haan', 'dekhte hain', 'pata nahi']);
+    expect(r[7].say[0]).toContain('बस हाँ या ना');
+    expect(r[8].next).toBe('hangup');
     expect(calls.optIn).toBeUndefined();
   });
 
@@ -126,9 +145,9 @@ describe('call 1 onboarding', () => {
     const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
-    const r = await run(engine, ['Andheri East', 'haan', '9 baje', 'haan', 'roz', 'nahi 8 baje karna', 'haan']);
-    expect(r[5].say).toEqual(['आठ बजे?']);
-    expect(r[6].next).toBe('hangup');
+    const r = await run(engine, [...SETUP, '9 baje', 'haan', 'roz', 'nahi 8 baje karna', 'haan']);
+    expect(r[7].say).toEqual(['आठ बजे?']);
+    expect(r[8].next).toBe('hangup');
     expect((calls.optIn[0] as [{ callTime: string }])[0].callTime).toBe('08:00');
   });
 
@@ -137,8 +156,8 @@ describe('call 1 onboarding', () => {
     const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
-    const r = await run(engine, ['Andheri East', 'haan', '9 baje', 'haan', 'haan', 'haan, saade saat baje karna', 'haan']);
-    expect(r[5].say).toEqual(['साढ़े सात बजे?']);
+    const r = await run(engine, [...SETUP, '9 baje', 'haan', 'haan', 'haan, saade saat baje karna', 'haan']);
+    expect(r[7].say).toEqual(['साढ़े सात बजे?']);
     expect((calls.optIn[0] as [{ callTime: string }])[0].callTime).toBe('07:30');
   });
 
@@ -148,8 +167,8 @@ describe('call 1 onboarding', () => {
     const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
-    const r = await run(engine, ['Andheri East', 'haan', '8 baje', 'haan', 'haan']);
-    expect(r[4].say[0]).toContain('आधा घंटा पहले');
+    const r = await run(engine, [...SETUP, '8 baje', 'haan', 'haan']);
+    expect(r[6].say[0]).toContain('आधा घंटा पहले');
     expect(llmCalls).toBe(0);
   });
 
@@ -159,13 +178,47 @@ describe('call 1 onboarding', () => {
     const engine = new DialogEngine(session, null, ports);
     await engine.handle({ type: 'start' });
     await engine.handle({ type: 'silence' });
-    const r = await run(engine, ['Andheri East', 'haan', 'pata nahi', 'umm', 'kuch bhi', 'hmm']);
-    expect(r[2].say).toEqual(['आप घर से कितने बजे निकलते हैं? जैसे आठ बजे।']);
-    expect(r[3].say).toEqual(['सात, आठ या नौ बजे?']);
-    expect(r[4].say[0]).toContain('साढ़े आठ बजे');
-    expect(r[5].next).toBe('hangup');
+    const r = await run(engine, [...SETUP, 'pata nahi', 'umm', 'kuch bhi', 'hmm']);
+    expect(r[4].say).toEqual(['आप घर से कितने बजे निकलते हैं? जैसे आठ बजे।']);
+    expect(r[5].say).toEqual(['सात, आठ या नौ बजे?']);
+    expect(r[6].say[0]).toContain('साढ़े आठ बजे');
+    expect(r[7].next).toBe('hangup');
     expect(session.flags).toContain('slot_unparsed_leaving');
     expect(calls.flag).toBeDefined();
+  });
+
+  it('destination "no" re-asks; a corrected place is read back and saved', async () => {
+    const { ports, calls } = makePorts();
+    const engine = new DialogEngine(newSession('onboarding', 'hinglish'), null, ports);
+    await engine.handle({ type: 'start' });
+    await engine.handle({ type: 'silence' });
+    const r = await run(engine, ['Andheri East', 'haan', 'Andheri', 'nahi', 'BKC', 'haan']);
+    expect(r[2].say).toEqual(['Andheri East, Mumbai, सही है?']);
+    expect(r[3].say).toEqual(['तो कहाँ जाते हैं? Office या college का area और शहर बताइए।']);
+    expect(r[4].say).toEqual(['Bandra Kurla Complex, Mumbai, सही है?']);
+    expect(r[5].say).toEqual(['वैसे आप सुबह कितने बजे निकलते हैं?']);
+    expect(calls.saveDestination).toEqual([[BKC]]);
+    expect(calls.markDestinationFailed).toBeUndefined();
+  });
+
+  it('destination not understood after 2 retries: carries on location-only and flags the rider', async () => {
+    const { ports, calls } = makePorts();
+    const session = newSession('onboarding', 'hinglish');
+    const engine = new DialogEngine(session, null, ports);
+    await engine.handle({ type: 'start' });
+    await engine.handle({ type: 'silence' });
+    // Asked once + 2 retries. "Xyz" geocodes to nothing; a "no" to a read-back also counts.
+    const r = await run(engine, ['Andheri East', 'haan', 'Xyz', 'Andheri', 'nahi', 'Xyz', '8 baje', 'haan', 'haan', 'haan']);
+    expect(r[2].say).toEqual(['तो कहाँ जाते हैं? Office या college का area और शहर बताइए।']); // retry 1
+    expect(r[3].say).toEqual(['Andheri East, Mumbai, सही है?']);
+    expect(r[4].say).toEqual(['तो कहाँ जाते हैं? Office या college का area और शहर बताइए।']); // retry 2
+    expect(r[5].say).toEqual(['कोई बात नहीं।', 'वैसे आप सुबह कितने बजे निकलते हैं?']); // give up
+    expect(calls.markDestinationFailed).toHaveLength(1);
+    expect(calls.saveDestination).toBeUndefined();
+    expect(session.flags).toContain('destination_failed');
+    // The rest of set-up is unchanged and still opts in.
+    expect(r[9].next).toBe('hangup');
+    expect(calls.optIn).toHaveLength(1);
   });
 
   it('"call band karo" mid-setup stops at once', async () => {

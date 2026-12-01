@@ -75,6 +75,7 @@ export class RidersService {
   async setLocation(rider: RiderDocument, location: RiderLocation) {
     rider.location = location;
     await rider.save();
+    this.logger.log(`Rider ${maskPhone(rider.phone)} start (home): "${location.formattedAddress}" [${location.label}]`);
     await this.schedules.trySyncFromRider(rider);
   }
 
@@ -84,6 +85,20 @@ export class RidersService {
     rider.callsNotBefore = firstCallInstant(rider.activeDays, callTime, new Date());
     await rider.save();
     await this.schedules.trySyncFromRider(rider);
+  }
+
+  async setDestination(rider: RiderDocument, destination: RiderLocation) {
+    rider.destination = destination;
+    rider.destinationStatus = 'set';
+    await rider.save();
+    this.logger.log(`Rider ${maskPhone(rider.phone)} destination (office): "${destination.formattedAddress}" [${destination.label}]`);
+  }
+
+  /** Destination not understood after 2 retries: keep the old location-only behaviour and flag the rider. */
+  async markDestinationFailed(rider: RiderDocument) {
+    rider.destinationStatus = 'failed';
+    await rider.save();
+    await this.flag(rider._id, 'destination_failed');
   }
 
   async setReturnTime(rider: RiderDocument, returnTime: string) {

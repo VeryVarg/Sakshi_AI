@@ -1,4 +1,4 @@
-import { applyCallOutcome, classifyProviderOutcome, type RiderCallState } from './rider-state.js';
+import { applyCallOutcome, classifyProviderOutcome, decideCallOutcome, type RiderCallState } from './rider-state.js';
 
 const active: RiderCallState = {
   status: 'active',
@@ -54,5 +54,28 @@ describe('classifyProviderOutcome', () => {
     ['failed', null, 'ring_out'],
   ] as const)('%s/%s -> %s', (status, secs, expected) => {
     expect(classifyProviderOutcome(status, secs)).toBe(expected);
+  });
+});
+
+describe('decideCallOutcome', () => {
+  const base = { providerStatus: 'completed', providerTalkSeconds: 0, noHello: false, riderAnswered: false, sessionSeconds: null };
+
+  it('an answered call is never a ring-out, even with 0 provider talk time (1 Dec test call)', () => {
+    expect(decideCallOutcome({ ...base, riderAnswered: true, sessionSeconds: 12 })).toEqual({ outcome: 'hung_up_under_15s', talkSeconds: 12 });
+    expect(decideCallOutcome({ ...base, riderAnswered: true, sessionSeconds: 25 })).toEqual({ outcome: 'listened', talkSeconds: 25 });
+    expect(decideCallOutcome({ ...base, providerTalkSeconds: 32, riderAnswered: true, sessionSeconds: 12 })).toEqual({ outcome: 'listened', talkSeconds: 32 });
+  });
+
+  it('still a ring-out when nobody answered', () => {
+    expect(decideCallOutcome(base).outcome).toBe('ring_out');
+    expect(decideCallOutcome({ ...base, providerStatus: 'no-answer', providerTalkSeconds: null }).outcome).toBe('ring_out');
+  });
+
+  it('no "hello" stays no_hello', () => {
+    expect(decideCallOutcome({ ...base, noHello: true, riderAnswered: false }).outcome).toBe('no_hello');
+  });
+
+  it('ignores our session time when the rider never answered', () => {
+    expect(decideCallOutcome({ ...base, sessionSeconds: 30 })).toEqual({ outcome: 'ring_out', talkSeconds: 0 });
   });
 });

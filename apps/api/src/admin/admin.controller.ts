@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
-import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { Auth } from '../common/auth/auth.js';
 import { CallsService } from '../calls/calls.service.js';
 import { DispatcherService } from '../calls/dispatcher.service.js';
@@ -51,6 +51,36 @@ class ListConversationsQuery {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   dayKey?: string;
+}
+
+/** Fake weather at one route point (dry run only), e.g. { point: 3, precipitationMm: 8 }. */
+class WeatherOverrideDto {
+  @IsInt()
+  @Min(0)
+  point: number;
+
+  @IsOptional() @IsNumber() precipitationProbability?: number;
+  @IsOptional() @IsNumber() precipitationMm?: number;
+  @IsOptional() @IsInt() weatherCode?: number;
+  @IsOptional() @IsNumber() temperatureC?: number;
+  @IsOptional() @IsNumber() apparentTemperatureC?: number;
+  @IsOptional() @IsNumber() windGustsKmh?: number;
+  @IsOptional() @IsNumber() visibilityM?: number;
+  @IsOptional() @IsNumber() uvIndex?: number;
+}
+
+class RouteDryRunDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => WeatherOverrideDto)
+  overrides?: WeatherOverrideDto[];
+
+  /** Recompute and store the route first (calls Mappls). */
+  @IsOptional()
+  @IsBoolean()
+  refixRoute?: boolean;
 }
 
 class ReviewDto {
@@ -150,6 +180,17 @@ export class AdminController {
   @HttpCode(200)
   async callNow(@Param('id') id: string) {
     return this.calls.callNow(await this.riders.getById(id));
+  }
+
+  /**
+   * Dry run of today's call with route weather: route points and offsets,
+   * the weather used at each, flagged points, segments and the exact script.
+   * Never dials and writes no call log. `overrides` fake weather at points.
+   */
+  @Post('riders/:id/route-dry-run')
+  @HttpCode(200)
+  async routeDryRun(@Param('id') id: string, @Body() body: RouteDryRunDto) {
+    return this.calls.dryRun(await this.riders.getById(id), { overrides: body.overrides, refixRoute: body.refixRoute });
   }
 
   /** Today's forecast, advice and script for this rider. Never dials. */

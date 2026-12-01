@@ -5,6 +5,7 @@ import { maskPhone } from '../common/phone.js';
 import { upcomingCallInstant } from '../common/schedule.js';
 import { toMinuteOfDay } from '../common/time.js';
 import { Rider, type RiderStatus } from '../riders/schemas/rider.schema.js';
+import type { FixedRoute } from '../route/route.types.js';
 import { Schedule, type ScheduleStatus } from './schedule.schema.js';
 
 /** The rider fields a schedule is built from. */
@@ -135,6 +136,12 @@ export class SchedulesService implements OnApplicationBootstrap {
     } catch (err) {
       this.logger.error(`markDispatched failed for rider ${riderId}: ${err instanceof Error ? err.message : err}`);
     }
+  }
+
+  /** Stores the rider's fixed route. Sync from the rider never touches it. */
+  async setRoute(riderId: Types.ObjectId, route: FixedRoute): Promise<boolean> {
+    const res = await this.scheduleModel.updateOne({ riderId }, { $set: { route } }).exec();
+    return res.matchedCount > 0;
   }
 
   /** Active schedules due within [now - graceMinutes, now]: the outbound scheduler's work list. */

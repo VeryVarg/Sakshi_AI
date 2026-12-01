@@ -13,6 +13,7 @@ import { ConfigService } from '@nestjs/config';
 import { DialogEngine, hydrateSession, inboundMode, newSession, type DialogPorts, type DialogReply, type Session } from './dialog.engine.js';
 import { NluService } from './nlu.service.js';
 import { ConversationsService } from './conversations.service.js';
+import { RouteService } from '../route/route.service.js';
 import { describeDays } from './hinglish.js';
 import { ConnectionWarmer, LOCATION_TURN_ORIGINS } from '../common/connection-warmer.js';
 import type { VoiceTurnDto } from './voice-turn.dto.js';
@@ -34,6 +35,7 @@ export class DialogService {
     private readonly forecasts: ForecastService,
     private readonly warmer: ConnectionWarmer,
     private readonly conversations: ConversationsService,
+    private readonly routes: RouteService,
   ) {
     this.pilotCity = config.get<string>('PILOT_CITY') || null;
   }
@@ -199,15 +201,20 @@ export class DialogService {
           riderProfile: this.riderProfile(rider),
         });
       },
-      saveLocation: async (loc) =>
-        this.riders.setLocation(requireRider(), {
-          label: loc.label,
-          formattedAddress: loc.formattedAddress,
-          latitude: loc.latitude,
-          longitude: loc.longitude,
-          city: loc.city,
-        }),
-      optIn: (schedule, e, action) => this.riders.optIn(requireRider(), schedule, evidence(e), action),
+      saveLocation: async (loc) => {
+        const r = requireRider();
+        await this.riders.setLocation(r, toRiderLocation(loc));
+        // A new start changes the route (only once a route exists, i.e. after opt-in).
+        if (r.destination && r.callTime) this.routes.fixRouteInBackground(r);
+      },
+      saveDestination: async (loc) => this.riders.setDestination(requireRider(), toRiderLocation(loc)),
+      markDestinationFailed: async () => this.riders.markDestinationFailed(requireRider()),
+      optIn: async (schedule, e, action) => {
+        const r = requireRider();
+        await this.riders.optIn(r, schedule, evidence(e), action);
+        // Fix the route once, after the schedule exists; the call does not wait for Mappls.
+        if (r.destination) this.routes.fixRouteInBackground(r);
+      },
       optOut: (e) => this.riders.optOut(requireRider(), evidence(e)),
       pause: () => this.riders.pauseByRider(requireRider()),
       setCallTime: (t) => this.riders.setCallTime(requireRider(), t),
@@ -229,4 +236,8 @@ export class DialogService {
       },
     };
   }
+}
+
+function toRiderLocation(loc: { label: string; formattedAddress: string; latitude: number; longitude: number; city: string | null }) {
+  return { label: loc.label, formattedAddress: loc.formattedAddress, latitude: loc.latitude, longitude: loc.longitude, city: loc.city };
 }
