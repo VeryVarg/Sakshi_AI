@@ -120,6 +120,12 @@ export class RouteService {
       const best = fastestRoute(await this.mappls.routes(home, office));
       if (!best) throw new Error('Mappls returned no route with a duration');
       const route = await this.build(best, 'mappls', base, home, office, { mapplsAttempts: 0, nextRetryAt: null, error: null });
+      if (route.status === 'failed' && working?.provider === 'ors') {
+        // Mappls answered, but its two-wheeler route is over the limit: keep the working ORS route
+        // and stop retrying Mappls (it would answer the same until the destination changes).
+        this.logger.warn(`Mappls route for ${who} not used (${route.error}); keeping the openrouteservice route`);
+        return this.store(rider, { ...working, nextRetryAt: null, error: `mappls: ${route.error}`, computedAt: now }, who);
+      }
       this.logger.log(`Route fixed for ${who} (Mappls): ${this.describe(route)}`);
       return this.store(rider, route, who);
     } catch (err) {

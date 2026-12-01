@@ -77,11 +77,14 @@ export class MapplsAuth implements OnApplicationBootstrap {
    * in OAuth mode. Throws UpstreamError like fetchWithRetry.
    */
   async fetch(url: URL, opts: { timeoutMs: number; retries?: number }): Promise<Response> {
+    // The tokens THIS call sent (another call may refresh the shared token meanwhile).
+    const sent: Array<string | null> = [this.staticKey, this.clientSecret];
     const attempt = async (fresh: boolean) => {
       const u = new URL(url);
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (this.mode === 'oauth') {
         const t = await this.oauthToken(fresh);
+        sent.push(t.value);
         u.searchParams.set('access_token', t.value);
         headers.Authorization = `${t.type} ${t.value}`;
       } else if (this.staticKey) {
@@ -89,7 +92,7 @@ export class MapplsAuth implements OnApplicationBootstrap {
       } else {
         throw new Error('Mappls is not configured');
       }
-      return fetchWithRetry(u, { headers }, { timeoutMs: opts.timeoutMs, retries: opts.retries ?? 1 });
+      return fetchWithRetry(u, { headers }, { timeoutMs: opts.timeoutMs, retries: opts.retries ?? 1, secrets: sent });
     };
     try {
       try {
@@ -100,7 +103,7 @@ export class MapplsAuth implements OnApplicationBootstrap {
       }
     } catch (err) {
       // Mappls echoes a rejected token in its error ("Token was not recognised : <key>").
-      throw redactUpstream(err, [this.staticKey, this.clientSecret, this.token?.value]);
+      throw redactUpstream(err, sent);
     }
   }
 
@@ -113,7 +116,7 @@ export class MapplsAuth implements OnApplicationBootstrap {
         const res = await fetchWithRetry(
           MAPPLS_TOKEN_URL,
           { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body },
-          { timeoutMs: 5000, retries: 1 },
+          { timeoutMs: 5000, retries: 1, secrets: [this.clientId, this.clientSecret] },
         );
         const json = (await res.json()) as { access_token?: string; token_type?: string; expires_in?: number };
         if (!json.access_token) throw new Error('Mappls token response has no access_token');

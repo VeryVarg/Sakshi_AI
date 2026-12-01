@@ -20,14 +20,14 @@ The daily call speaks about the rider's **route**, not just their home area: it 
 | --- | --- | --- | --- |
 | Route | Mappls `route_adv/biking` | ORS `driving-car` road route (`provider: "ors"`) | straight line (`provider: "approximate"`) |
 | Place names on the route | Mappls reverse geocoding | ORS (Pelias) reverse: neighbourhood → borough → street | none ("रास्ते में") |
-| Area lookup on call 1 | Mappls geocode + autosuggest | ORS (Pelias) search, re-ranked by confidence and an exact city match | Open-Meteo place list |
+| Area lookup on call 1 | Mappls geocode + autosuggest | ORS (Pelias) search: must be the place the rider named (one-letter slips allowed) and in their city (aliases such as Bangalore/Bengaluru, Gurgaon/Gurugram, New Delhi/Delhi, Bombay/Mumbai; "Rural" districts stay distinct), then ranked by confidence | Open-Meteo place list |
 
 ORS has no two-wheeler profile; in Indian cities a scooter follows the car network at similar speeds, so `driving-car` is used. The straight-line estimate is distance × `roadFactor` ÷ `speedKmh`; weather still comes from Open-Meteo along it, and the rider is flagged `route_approximate`. For an ORS or approximate route the repair job retries Mappls with backoff (30 min, doubling, max 24 h): a failed retry keeps the existing ORS route (no new ORS call) and only moves the next retry; a working Mappls upgrades it.
 
 Also in this release:
 - **Open-Meteo valid times** are respected everywhere: rain, rain probability, gusts, UV and weather code are for the *preceding* hour (the 09:00 value is 08:00–09:00); temperatures and visibility are instant. Both the route engine and the original advice engine read the hour the rider is actually riding through.
 - **Night riders**: the default 5–9 pm "return" window is only used when the ride out ends before 5 pm (it used to warn a 23:10 rider about rain before they left); without a return window no evening/midnight temperature is used for jacket advice. Rain from 23:00 to 24:00 (labelled next day 00:00) is now seen, and today's 00:00 label (yesterday's last hour) is not.
-- **Spoken times**: "aath baje nahi, raat ko gyaarah bajkar paanch" → 23:05, "gyaarah bajkar das" → 11:10, "ten forty eight PM" → 22:48, "twenty three ten" → 23:10. Not times: "two three minute pehle", "sector twenty one", "nai office" ("nai" = new).
+- **Spoken times**: "aath baje nahi, raat ko gyaarah bajkar paanch" → 23:05, "gyaarah bajkar das" → 11:10, "ten forty eight PM" → 22:48, "twenty three ten" → 23:10. Not times: "two three minute pehle", "sector twenty one", "nai office" ("nai" = new); "8 baje nai 9 baje" is still a correction to 9 (speech-to-text writes "nahi" as "nai").
 - **Ring-outs**: an answered daily call is never recorded as a ring-out when Exotel reports `ConversationDuration: 0`.
 
 ## Environment

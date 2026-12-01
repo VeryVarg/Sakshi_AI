@@ -111,6 +111,15 @@ describe('fixing the route (once)', () => {
     expect(upgraded).toMatchObject({ provider: 'mappls', mapplsAttempts: 0, nextRetryAt: null, error: null });
   });
 
+  it('review round 4: a Mappls route over the limit never replaces a working ORS route', async () => {
+    const orsRoute = await make({ routes: async () => { throw new Error('down'); }, orsRoutes: async () => [straightRoute(170)] }).service.fixRoute(rider, { now: NOW });
+    expect(orsRoute).toMatchObject({ provider: 'ors', status: 'ok' });
+    const { service, stored } = make({ stored: orsRoute, routes: async () => [straightRoute(185)] });
+    const kept = await service.fixRoute(rider, { now: NOW });
+    expect(kept).toMatchObject({ provider: 'ors', status: 'ok', nextRetryAt: null, error: expect.stringContaining('mis-heard') });
+    expect(stored()?.status).toBe('ok');
+  });
+
   it('Mappls and ORS down → approximate straight-line route (weather still works), retry scheduled, rider flagged', async () => {
     const { service, riders, stored } = make({ routes: async () => { throw new Error('Mappls route_adv/biking HTTP 401: IP/Domain validation failed'); } });
     const route = await service.fixRoute(rider, { now: NOW });

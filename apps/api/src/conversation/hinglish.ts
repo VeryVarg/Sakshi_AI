@@ -177,8 +177,9 @@ function englishClock(t: string): { hour: number; minute: number } | null {
   return null;
 }
 
-// Not "nai": it is also "new" ("nai office").
-const NEGATION = ['nahi', 'nahin', 'not'];
+const NEGATION = ['nahi', 'nahin', 'nai', 'not'];
+/** Speech-to-text often writes "nahi" as "nai", which is also "new": it negates only when a time follows. */
+const TIME_START = new RegExp(`^(?:\\d|saade|sade|saadhe|sawa|sava|paune|pone|dhai|dhaai|dedh|derh|half|quarter|${Object.keys(NUMBER_WORDS).join('|')})`);
 const PM_MARKERS = ['pm', 'shaam', 'sham', 'raat', 'dopahar', 'dopehar', 'evening', 'night', 'शाम', 'रात', 'दोपहर'];
 const AM_MARKERS = ['am', 'subah', 'savere', 'morning', 'सुबह'];
 
@@ -206,7 +207,9 @@ export function parseTimeOfDay(text: string, defaultPeriod: 'am' | 'pm' = 'am'):
   // Try after each "nahi" from the last one back: "aath baje nahi, nau baje, usse pehle nahi" → nau.
   const negations = [...t.matchAll(new RegExp(` (?:${NEGATION.join('|')}) `, 'g'))].map((m) => m.index).reverse();
   for (const at of negations) {
-    const after = ` ${t.slice(at).trim().split(' ').slice(1).join(' ')} `;
+    const [word, ...rest] = t.slice(at).trim().split(' ');
+    if (word === 'nai' && !TIME_START.test(rest[0] ?? '')) continue; // "nai office" = new office
+    const after = ` ${rest.join(' ')} `;
     const corrected = parseClock(after, t, defaultPeriod);
     if (corrected) return corrected;
   }

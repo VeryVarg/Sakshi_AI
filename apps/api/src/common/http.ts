@@ -33,6 +33,8 @@ export interface FetchRetryOptions {
   timeoutMs?: number;
   retries?: number;
   baseDelayMs?: number;
+  /** Credentials to scrub from an error body BEFORE it is shortened (a cut token would leave a fragment). */
+  secrets?: Array<string | null | undefined>;
   /** Injected for tests. */
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -54,7 +56,9 @@ export async function fetchWithRetry(
     try {
       const res = await doFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) return res;
-      const body = (await res.text().catch(() => '')).slice(0, 500);
+      const raw = await res.text().catch(() => '');
+      const live = (opts.secrets ?? []).filter((x): x is string => Boolean(x && x.length >= 6));
+      const body = live.reduce((acc, x) => acc.split(x).join('<redacted>'), raw).slice(0, 500);
       lastError = new UpstreamError(`Upstream responded ${res.status}`, res.status, body);
       if (!RETRYABLE.has(res.status)) throw lastError;
     } catch (err) {

@@ -77,6 +77,16 @@ describe('MapplsAuth', () => {
     expect(err).not.toContain('static-key-123456');
   });
 
+  it('review round 4: a token straddling the 500-char cut leaves no fragment', async () => {
+    const key = 'static-key-abcdefghijkl';
+    // {"error_description":" is 23 chars: the key starts at 491 and straddles the 500-char cut.
+    stubFetch(() => json({ error_description: `${'x'.repeat(440)} Token was not recognised : ${key}` }, 401));
+    const auth = new MapplsAuth(config({ MAPMYINDIA_API_KEY: key }));
+    const err = (await auth.fetch(new URL('https://search.mappls.com/x'), { timeoutMs: 1000, retries: 0 }).catch((e: unknown) => e)) as UpstreamError;
+    expect(err.bodySnippet).not.toContain('static-');
+    expect(err.bodySnippet).toContain('<redacted>');
+  });
+
   it('error reasons never include the credentials', () => {
     expect(mapplsReason(new UpstreamError('x', 401, '{"msg":"Client with requested id does not exists"}'))).toBe('HTTP 401: Client with requested id does not exists');
     expect(mapplsReason(new UpstreamError('x', 500, 'not json'))).toBe('HTTP 500: not json');

@@ -62,6 +62,25 @@ describe('openrouteservice (HeiGIT)', () => {
     expect(pickPelias([KORAMANGALA[0]] as never, 'Koramangala', 'Bengaluru')).toBeNull();
   });
 
+  const feature = (name: string, extra: Record<string, unknown>) => ({ geometry: { coordinates: [77, 28] }, properties: { name, confidence: 0.8, layer: 'locality', ...extra } });
+
+  it('review round 4: never a place the rider did not name', () => {
+    // Milad East → only "Mumbai" comes back; Whitefield → only nearby Marathahalli.
+    expect(pickPelias([feature('Mumbai', { locality: 'Mumbai', region: 'Maharashtra' })] as never, 'Milad East', 'Mumbai')).toBeNull();
+    expect(pickPelias([feature('Marathahalli', { locality: 'Bangalore' })] as never, 'Whitefield', 'Bengaluru')).toBeNull();
+    // A one-letter speech-to-text slip is still the same place.
+    expect(pickPelias([feature('Malad East', { locality: 'Mumbai' })] as never, 'Milad East', 'Mumbai')?.area).toBe('Malad East');
+    // Nothing distinctive spoken: no guess.
+    expect(pickPelias([feature('East Delhi', { locality: 'Delhi' })] as never, 'East', 'Delhi')).toBeNull();
+  });
+
+  it('review round 4: city aliases (Gurgaon = Gurugram, New Delhi = Delhi, Bombay = Mumbai), but Rural stays distinct', () => {
+    expect(pickPelias([feature('DLF Phase 3', { locality: 'Gurgaon', region: 'Haryana' })] as never, 'DLF Phase 3', 'Gurugram')?.area).toBe('DLF Phase 3');
+    expect(pickPelias([feature('Lajpat Nagar', { locality: 'New Delhi', region: 'Delhi' })] as never, 'Lajpat Nagar', 'Delhi')?.area).toBe('Lajpat Nagar');
+    expect(pickPelias([feature('Andheri East', { locality: 'Mumbai' })] as never, 'Andheri East', 'Bombay')?.area).toBe('Andheri East');
+    expect(pickPelias([feature('Koramangala', { county: 'Bangalore Rural' })] as never, 'Koramangala', 'Bengaluru')).toBeNull();
+  });
+
   it('reverse: neighbourhood, else area (borough), else street; null on failure', async () => {
     stubFetch(() => json({ features: [{ properties: { name: 'Citrus Hotels', neighbourhood: 'Bellanduru', borough: 'Mahadevapura', street: null } }] }));
     const ors = new OrsClient(config({ OPENROUTESERVICE_API_KEY: 'ors-key' }));

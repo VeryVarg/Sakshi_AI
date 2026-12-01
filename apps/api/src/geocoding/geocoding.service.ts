@@ -2,6 +2,9 @@ import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { fetchWithRetry, UpstreamError } from '../common/http.js';
 import { MapplsAuth, mapplsReason } from './mappls-auth.js';
 import { OrsClient } from './ors.client.js';
+import { canonicalCity, cleanDistrict, levenshtein, namesOverlap, tokens } from './place-names.js';
+
+export { namesOverlap };
 
 export interface GeocodedLocation {
   /** Short read-back label: "Andheri East, Mumbai". */
@@ -70,38 +73,6 @@ const LEVEL_RANK: Record<string, number> = {
   village: 0, subDistrict: 0, district: 0, state: 0, pincode: 0,
 };
 
-const IGNORED_TOKENS = new Set(['east', 'west', 'north', 'south', 'nagar', 'road', 'colony', 'sector', 'the', 'new', 'old']);
-
-function levenshtein(a: string, b: string): number {
-  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    let prev = dp[0];
-    dp[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const tmp = dp[j];
-      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
-      prev = tmp;
-    }
-  }
-  return dp[b.length];
-}
-
-const tokens = (s: string) =>
-  canonicalCity(s)
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length >= 3 && !IGNORED_TOKENS.has(t));
-
-/**
- * Plausibility gate: a result must share a distinctive word with what the
- * rider said, allowing one-letter speech-to-text slips ("Milad" ~ "Malad").
- * Stops "Milad East" from being read back as "MKB Nagar, Chennai".
- */
-export function namesOverlap(spoken: string, candidateNames: Array<string | undefined | null>): boolean {
-  const said = tokens(spoken);
-  if (!said.length) return true;
-  const theirs = candidateNames.filter((n): n is string => Boolean(n)).flatMap(tokens);
-  return said.some((a) => theirs.some((b) => a === b || (a.length >= 4 && b.length >= 4 && levenshtein(a, b) <= 1)));
-}
 
 /**
  * The result's name field that matches what the rider said: exactly, or with
@@ -181,7 +152,7 @@ export function pickBestMapplsResult(results: MapplsAddress[], cityWords: string
 export class GeocodingService implements OnModuleInit {
   private readonly logger = new Logger(GeocodingService.name);
   private coordsUnavailableUntil = 0;
-  private biasPoint: Promise<{ latitude: number; longitude: number } | null> | null = null;
+  private readonly biasPoints = new Map<string, Promise<{ latitude: number; longitude: number } | null>>();
   /** Riders in one pilot city repeat the same areas: cache resolved places for 24 h. */
   private readonly cache = new Map<string, { value: GeocodedLocation; expiresAt: number }>();
 
@@ -304,10 +275,18 @@ export class GeocodingService implements OnModuleInit {
     );
   }
 
-  /** Coordinates of the pilot city, used to bias suggestions. Resolved once. */
+  /** Coordinates of a city, used to bias suggestions. Cached per city; a failed lookup is retried next time. */
   private cityBiasPoint(city: string) {
-    this.biasPoint ??= this.fallbackGeocode(city, city).then((c) => (c ? { latitude: c.latitude, longitude: c.longitude } : null));
-    return this.biasPoint;
+    const key = canonicalCity(city);
+    let hit = this.biasPoints.get(key);
+    if (!hit) {
+      hit = this.fallbackGeocode(city, city).then((c) => {
+        if (!c) this.biasPoints.delete(key);
+        return c ? { latitude: c.latitude, longitude: c.longitude } : null;
+      });
+      this.biasPoints.set(key, hit);
+    }
+    return hit;
   }
 
   /** Place Details → coordinates. Null when the key lacks the premium coordinates subtemplate. */
@@ -418,18 +397,3 @@ function firstOf(...values: Array<string | undefined>): string | null {
 }
 
 const DIRECTIONS = ['east', 'west', 'north', 'south', 'purv', 'paschim'];
-const CITY_ALIASES: Record<string, string> = {
-  bangalore: 'bengaluru', bombay: 'mumbai', gurgaon: 'gurugram', calcutta: 'kolkata', madras: 'chennai',
-  poona: 'pune', 'new delhi': 'delhi', noida: 'gautam buddha nagar',
-};
-
-function canonicalCity(s: string): string {
-  const t = s.toLowerCase().trim();
-  return CITY_ALIASES[t] ?? t;
-}
-
-/** "Mumbai City District" → "Mumbai", "Bengaluru Urban" → "Bengaluru". */
-function cleanDistrict(s: string | null): string | null {
-  if (!s) return null;
-  return s.replace(/\s+(City District|Suburban District|District|Urban|Rural|Division)$/i, '').trim();
-}

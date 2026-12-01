@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { fetchWithRetry, redactUpstream, UpstreamError } from '../common/http.js';
 import { decodePolyline, encodePolyline, type MapplsRoute } from '../route/route-sampler.js';
 import type { GeocodedLocation } from './geocoding.service.js';
+import { canonicalCity, namesOverlap, tokens } from './place-names.js';
 
 /** HeiGIT moved openrouteservice from api.openrouteservice.org (gone since 2026-11-24) to api.heigit.org. */
 const DEFAULT_BASE_URL = 'https://api.heigit.org';
@@ -83,7 +84,7 @@ export class OrsClient implements OnApplicationBootstrap {
             instructions: true,
           }),
         },
-        { timeoutMs: 8000, retries: 1 },
+        { timeoutMs: 8000, retries: 1, secrets: [this.key] },
       );
       body = (await res.json()) as OrsDirections;
     } catch (err) {
@@ -139,7 +140,7 @@ export class OrsClient implements OnApplicationBootstrap {
 
   private async get(url: URL, timeoutMs: number) {
     try {
-      return await fetchWithRetry(url, { headers: { Authorization: this.key!, Accept: 'application/json' } }, { timeoutMs, retries: 1 });
+      return await fetchWithRetry(url, { headers: { Authorization: this.key!, Accept: 'application/json' } }, { timeoutMs, retries: 1, secrets: [this.key] });
     } catch (err) {
       throw redactUpstream(err, [this.key]);
     }
@@ -159,21 +160,28 @@ export function toMapplsShape(r: NonNullable<OrsDirections['routes']>[number]): 
   return { duration: duration!, distance: distance!, geometry: r.geometry, legs: [{ steps }] };
 }
 
-const canonical = (s: string) => s.toLowerCase().replace(/bengaluru/g, 'bangalore').replace(/[^a-z]/g, '');
+/**
+ * City key for comparison: aliases (Bangalore = Bengaluru, Gurgaon = Gurugram,
+ * New Delhi = Delhi, Bombay = Mumbai) and "… Urban" / "… District" suffixes,
+ * but NOT "Rural": Bangalore Rural is a different district from Bangalore.
+ */
+const cityKey = (s: string) => canonicalCity(s.replace(/\s+(City District|Suburban District|District|Urban|Division)$/i, '').trim());
 
 export function pickPelias(features: PeliasFeature[], spoken: string, cityHint: string | null): GeocodedLocation | null {
-  const want = canonical(spoken.split(',')[0]);
-  const city = cityHint ? canonical(cityHint) : null;
+  const said = spoken.split(',')[0];
+  // Nothing distinctive to match on (e.g. only "East"): never guess a place.
+  if (!tokens(said).length) return null;
+  const city = cityHint ? cityKey(cityHint) : null;
   const candidates = features
     .filter((f) => f.geometry?.coordinates && f.properties?.name)
     .map((f) => {
       const p = f.properties!;
-      // Exact city match: "Bangalore Rural" is not "Bangalore".
-      const inCity = !city || [p.locality, p.county, p.borough, ...(p.label ?? '').split(',')].some((x) => x && canonical(x) === city);
-      const named = canonical(p.name!).includes(want) || want.includes(canonical(p.name!));
-      return { f, inCity, score: (p.confidence ?? 0) + (named ? 0.5 : 0) + (p.layer === 'neighbourhood' ? 0.2 : 0) };
+      const inCity = !city || [p.locality, p.county, p.borough, p.region, ...(p.label ?? '').split(',')].some((x) => x && cityKey(x) === city);
+      // The place must be the one the rider named (one-letter slips allowed), not just something nearby.
+      const named = namesOverlap(said, [p.name, p.neighbourhood, p.locality, p.borough]);
+      return { f, inCity, named, score: (p.confidence ?? 0) + (p.layer === 'neighbourhood' ? 0.2 : 0) };
     })
-    .filter((c) => c.inCity && c.score >= 0.5)
+    .filter((c) => c.inCity && c.named && c.score >= 0.5)
     .sort((a, b) => b.score - a.score);
   const best = candidates[0]?.f;
   if (!best) return null;
@@ -182,7 +190,7 @@ export function pickPelias(features: PeliasFeature[], spoken: string, cityHint: 
   const area = p.name!;
   const cityName = cityHint ?? (p.locality && p.locality !== area ? p.locality : (p.county ?? null));
   return {
-    label: cityName && canonical(cityName) !== canonical(area) ? `${area}, ${cityName}` : area,
+    label: cityName && cityKey(cityName) !== cityKey(area) ? `${area}, ${cityName}` : area,
     area,
     formattedAddress: p.label ?? area,
     latitude: lat,
