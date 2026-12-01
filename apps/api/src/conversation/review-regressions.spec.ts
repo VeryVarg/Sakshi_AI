@@ -5,7 +5,7 @@
 import { parseActiveDays, parseYesNo, isStopRequest } from './hinglish.js';
 import { DialogEngine, newSession, type DialogPorts } from './dialog.engine.js';
 import { nextCallOffset, firstCallInstant } from '../common/schedule.js';
-import { Lines } from '../script/lines.js';
+import { Lines, speakNextCall } from '../script/lines.js';
 
 describe('#1 a scoped "don\'t call on X" is a day change, not an opt-out', () => {
   it.each(['Sunday ko call mat karna', 'Sunday call nahi chahiye', 'dont call on sunday', 'saturday sunday band karo', 'kal call mat karna'])(
@@ -45,10 +45,28 @@ describe('#5 day parsing keeps the rider\'s meaning', () => {
 });
 
 describe('#4 the promise and the dispatcher agree', () => {
-  it('opting in at 07:05 for 07:08 starts tomorrow, and the dispatcher waits', () => {
+  const ALL = [0, 1, 2, 3, 4, 5, 6];
+
+  it('opting in at 07:05 for 07:06 (under the 2-minute lead) starts tomorrow, and the dispatcher waits', () => {
     const now = new Date('2026-12-01T01:35:00Z'); // 07:05 IST Tuesday
-    expect(nextCallOffset([0, 1, 2, 3, 4, 5, 6], '07:08', now).daysAhead).toBe(1);
-    expect(firstCallInstant([0, 1, 2, 3, 4, 5, 6], '07:08', now).toISOString()).toBe('2026-12-02T01:37:00.000Z');
+    expect(nextCallOffset(ALL, '07:06', now).daysAhead).toBe(1);
+    expect(firstCallInstant(ALL, '07:06', now).toISOString()).toBe('2026-12-02T01:35:00.000Z');
+    expect(nextCallOffset(ALL, '07:00', now).daysAhead).toBe(1);
+  });
+
+  it('opting in at 22:35:03 for 22:40 starts today (live call, 1 Dec 2026)', () => {
+    const now = new Date('2026-12-01T17:05:03Z'); // 22:35:03 IST
+    const next = nextCallOffset(ALL, '22:40', now);
+    expect(next.daysAhead).toBe(0);
+    expect(speakNextCall(next.daysAhead, next.weekday, '22:40', 'hinglish')).toMatch(/^आज रात/);
+    // Dispatcher may dial from 22:39 IST today.
+    expect(firstCallInstant(ALL, '22:40', now).toISOString()).toBe('2026-12-01T17:09:00.000Z');
+  });
+
+  it('the lead is measured in seconds, not floored minutes', () => {
+    // 07:05:59 for 07:08 → 2 min 1 s ahead → today; 07:06:01 → 1 min 59 s → tomorrow.
+    expect(nextCallOffset(ALL, '07:08', new Date('2026-12-01T01:35:59Z')).daysAhead).toBe(0);
+    expect(nextCallOffset(ALL, '07:08', new Date('2026-12-01T01:36:01Z')).daysAhead).toBe(1);
   });
 });
 

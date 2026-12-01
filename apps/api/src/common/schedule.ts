@@ -1,19 +1,24 @@
-import { istInstant, istNow, shiftDayKey, toMinuteOfDay, weekdayOf } from './time.js';
+import { istInstant, istNow, shiftDayKey, weekdayOf } from './time.js';
 
 /**
- * The single definition of "the rider's next call". The close line ("kal
- * subah 8 baje") and the dispatcher both use it, so what Sakshi promises is
- * what happens: a schedule set at 07:05 for 07:00 or 07:08 starts tomorrow.
+ * The single definition of "the rider's next call". The close line ("aaj
+ * raat 10:40" / "kal subah 8 baje") and the dispatcher both use it, so what
+ * Sakshi promises is what happens.
+ *
+ * The schedule starts today whenever today's call time is still at least
+ * SAME_DAY_LEAD_MINUTES away: enough for the set-up call to say bye and hang
+ * up before the first daily call rings. Opting in at 22:35 for 22:40 starts
+ * today; at 07:05 for 07:06 (or 07:00) it starts tomorrow.
  */
-export const SAME_DAY_LEAD_MINUTES = 5;
+export const SAME_DAY_LEAD_MINUTES = 2;
 
 export function nextCallOffset(activeDays: number[], callTime: string, now: Date): { daysAhead: number; weekday: number } {
   const local = istNow(now);
-  const callMin = toMinuteOfDay(callTime);
+  const todayAt = istInstant(local.dayKey, callTime).getTime();
   for (let d = 0; d <= 7; d++) {
     const weekday = (local.weekday + d) % 7;
     if (!activeDays.includes(weekday)) continue;
-    if (d === 0 && callMin <= local.minuteOfDay + SAME_DAY_LEAD_MINUTES) continue;
+    if (d === 0 && todayAt - now.getTime() < SAME_DAY_LEAD_MINUTES * 60_000) continue;
     return { daysAhead: d, weekday };
   }
   return { daysAhead: 1, weekday: (local.weekday + 1) % 7 };
