@@ -16,6 +16,19 @@ export class UpstreamError extends Error {
   }
 }
 
+/**
+ * Removes credentials from a provider error. Some providers echo the token
+ * back ("Token was not recognised : <key>"), which must never reach a log.
+ */
+export function redactUpstream(err: unknown, secrets: Array<string | null | undefined>): unknown {
+  const live = secrets.filter((s): s is string => Boolean(s && s.length >= 6));
+  if (!live.length) return err;
+  const clean = (t: string) => live.reduce((acc, s) => acc.split(s).join('<redacted>'), t);
+  if (err instanceof UpstreamError) return new UpstreamError(clean(err.message), err.status, clean(err.bodySnippet));
+  if (err instanceof Error) return new Error(clean(err.message));
+  return err;
+}
+
 export interface FetchRetryOptions {
   timeoutMs?: number;
   retries?: number;

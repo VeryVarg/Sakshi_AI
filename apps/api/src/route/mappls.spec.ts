@@ -67,6 +67,16 @@ describe('MapplsAuth', () => {
     expect(await auth.checkAccess()).toEqual({ ok: false, mode: 'static', reason: 'HTTP 401: IP/Domain validation failed.' });
   });
 
+  it('a rejected token echoed back by Mappls is redacted before anything can log it', async () => {
+    stubFetch(() => json({ error: 'Api Access Denied', error_description: 'Token was not recognised : static-key-123456' }, 401));
+    const auth = new MapplsAuth(config({ MAPMYINDIA_API_KEY: 'static-key-123456' }));
+    const r = await auth.checkAccess();
+    expect(r.reason).toBe('HTTP 401: Token was not recognised : <redacted>');
+    const client = new MapplsRouteClient(auth);
+    const err = await client.routes({ latitude: 1, longitude: 2 }, { latitude: 3, longitude: 4 }).catch((e: Error) => e.message);
+    expect(err).not.toContain('static-key-123456');
+  });
+
   it('error reasons never include the credentials', () => {
     expect(mapplsReason(new UpstreamError('x', 401, '{"msg":"Client with requested id does not exists"}'))).toBe('HTTP 401: Client with requested id does not exists');
     expect(mapplsReason(new UpstreamError('x', 500, 'not json'))).toBe('HTTP 500: not json');

@@ -131,10 +131,17 @@ const EN_TEENS: Record<string, number> = {
 const EN_TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50 };
 const isEnNumber = (w: string) => w in EN_ONES || w in EN_TEENS || w in EN_TENS || w === 'oh';
 
+/** Words after a number that make it a duration or a count, not a clock time. */
+const NOT_A_TIME_AFTER = new Set(['minute', 'minutes', 'min', 'mins', 'mint', 'second', 'seconds', 'ghanta', 'ghante', 'hour', 'hours', 'din', 'days', 'km', 'kilometre', 'kilometer', 'saal', 'mahine', 'log', 'baar']);
+const CLOCK_CONTEXT = ['baje', 'bje', 'am', 'pm', 'oclock', 'subah', 'shaam', 'sham', 'raat', 'dopahar', 'morning', 'evening', 'night', 'at', 'time', 'सुबह', 'शाम', 'रात', 'बजे'];
+const FILLER = new Set(['main', 'mai', 'haan', 'ha', 'ji', 'toh', 'to', 'around', 'about', 'lagbhag', 'karib', 'kareeb', 'yes', 'ok', 'okay']);
+
 /**
  * English clock words: "ten forty eight" → 10:48, "twenty three ten" → 23:10,
  * "seven oh five" → 07:05, "twenty three" → 23:00. Needs at least two number
- * words in a row, so "two wheeler" is not a time.
+ * words in a row ("two wheeler" is not a time), is not followed by a duration
+ * word ("two three minute pehle"), and an hour without minutes needs a clock
+ * word nearby or to be the whole answer ("sector twenty one" is not a time).
  */
 function englishClock(t: string): { hour: number; minute: number } | null {
   const words = t.trim().split(' ');
@@ -144,6 +151,8 @@ function englishClock(t: string): { hour: number; minute: number } | null {
     while (j < words.length && isEnNumber(words[j])) j++;
     const run = words.slice(i, j);
     if (run.length < 2) continue;
+    if (NOT_A_TIME_AFTER.has(words[j] ?? '')) continue;
+    const wholeAnswer = words.every((w, k) => (k >= i && k < j) || FILLER.has(w));
     let k = 0;
     let hour: number;
     if (run[0] === 'twenty' && run[1] in EN_ONES && 20 + EN_ONES[run[1]] <= 23) {
@@ -157,7 +166,7 @@ function englishClock(t: string): { hour: number; minute: number } | null {
     }
     const rest = run.slice(k);
     let minute: number | null = null;
-    if (rest.length === 0) minute = 0;
+    if (rest.length === 0) minute = wholeAnswer || has(t, CLOCK_CONTEXT) ? 0 : null;
     else if (rest[0] === 'oh' && rest.length === 2 && rest[1] in EN_ONES) minute = EN_ONES[rest[1]];
     else if (rest.length === 1 && rest[0] in EN_TEENS) minute = EN_TEENS[rest[0]];
     else if (rest.length === 1 && rest[0] in EN_TENS) minute = EN_TENS[rest[0]];
@@ -168,7 +177,8 @@ function englishClock(t: string): { hour: number; minute: number } | null {
   return null;
 }
 
-const NEGATION = ['nahi', 'nahin', 'nai', 'not'];
+// Not "nai": it is also "new" ("nai office").
+const NEGATION = ['nahi', 'nahin', 'not'];
 const PM_MARKERS = ['pm', 'shaam', 'sham', 'raat', 'dopahar', 'dopehar', 'evening', 'night', 'शाम', 'रात', 'दोपहर'];
 const AM_MARKERS = ['am', 'subah', 'savere', 'morning', 'सुबह'];
 
@@ -193,9 +203,10 @@ export function parseTimeOfDay(text: string, defaultPeriod: 'am' | 'pm' = 'am'):
   const t = normalizeUtterance(text);
   // A correction ("aath baje nahi nikalta, raat ko gyarah bajkar paanch pe"): the time after the
   // last "nahi" is the one meant. Day-part words from the whole sentence still apply.
-  const negAt = Math.max(...NEGATION.map((w) => t.lastIndexOf(` ${w} `)));
-  if (negAt >= 0) {
-    const after = ` ${t.slice(negAt).trim().split(' ').slice(1).join(' ')} `;
+  // Try after each "nahi" from the last one back: "aath baje nahi, nau baje, usse pehle nahi" → nau.
+  const negations = [...t.matchAll(new RegExp(` (?:${NEGATION.join('|')}) `, 'g'))].map((m) => m.index).reverse();
+  for (const at of negations) {
+    const after = ` ${t.slice(at).trim().split(' ').slice(1).join(' ')} `;
     const corrected = parseClock(after, t, defaultPeriod);
     if (corrected) return corrected;
   }

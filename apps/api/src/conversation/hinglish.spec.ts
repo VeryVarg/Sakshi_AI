@@ -69,6 +69,18 @@ describe('parseTimeOfDay', () => {
     expect(parseTimeOfDay(text)?.hhmm).toBe(expected);
   });
 
+  it('review round 3: corrections, "nai" = new, durations and counts are not clock times', () => {
+    expect(parseTimeOfDay('aath baje nahi, nau baje nikalta hoon, usse pehle nahi')?.hhmm).toBe('09:00');
+    expect(parseTimeOfDay('9 baje nikalta hoon nai office 10 baje khulti hai')?.hhmm).toBe('09:00');
+    expect(parseTimeOfDay('haan, two three minute pehle call karna')).toBeNull();
+    expect(parseTimeOfDay('seven eight minute')).toBeNull();
+    expect(parseTimeOfDay('main sector twenty one mein rehta hoon')).toBeNull();
+    // Still times:
+    expect(parseTimeOfDay('Twenty three.')?.hhmm).toBe('23:00');
+    expect(parseTimeOfDay('raat ko twenty three')?.hhmm).toBe('23:00');
+    expect(parseTimeOfDay('at seven thirty')?.hhmm).toBe('07:30');
+  });
+
   it('English number words are not a time unless at least two in a row', () => {
     expect(parseTimeOfDay('main two wheeler se jaata hoon')).toBeNull();
     expect(parseTimeOfDay('do din baad')).toBeNull();

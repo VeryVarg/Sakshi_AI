@@ -83,14 +83,16 @@ describe('computeMetrics', () => {
     const logs = [
       daily('a', '2026-12-02', 'listened', { route: { used: true, provider: 'mappls', reason: null } }),
       daily('b', '2026-12-02', 'listened', { route: { used: true, provider: 'approximate', reason: null } }),
+      daily('g', '2026-12-02', 'listened', { route: { used: true, provider: 'ors', reason: null } }),
       daily('c', '2026-12-02', 'ring_out', { route: { used: false, provider: null, reason: 'weather_failed: Open-Meteo 502' } }),
       daily('d', '2026-12-02', 'listened', { route: { used: false, provider: null, reason: 'weather_failed: timeout' } }),
       daily('e', '2026-12-02', 'listened', { route: { used: false, provider: null, reason: 'no_destination' } }),
       daily('f', '2026-12-02', 'listened'), // before route weather existed
     ];
     expect(computeMetrics([], logs, '2026-12-02').routeWeather).toEqual({
-      calls: 5,
+      calls: 6,
       usedMapplsRoute: 1,
+      usedOrsRoute: 1,
       usedApproximateRoute: 1,
       fellBackToLocation: 3,
       fallbackReasons: { weather_failed: 2, no_destination: 1 },

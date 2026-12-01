@@ -108,6 +108,15 @@ describe('daily call with route weather', () => {
   });
 });
 
+describe('dry run day for a departure after midnight', () => {
+  it('passes the call day (not the departure day) to route weather', async () => {
+    const { service, routes } = make(async () => ({ ok: false, reason: 'x' }));
+    // 22:00 IST on 1 Dec; call 23:50, departure 00:20 → departs 2 Dec, called 1 Dec.
+    await service.dryRun({ ...rider, leavingTime: '00:20', callTime: '23:50' } as never, { now: new Date('2026-12-01T16:30:00Z') });
+    expect((routes.prepare.mock.calls[0] as unknown[])[2]).toBe('2026-12-01');
+  });
+});
+
 describe('Exotel status → outcome (1 Dec test call)', () => {
   it('an answered call with ConversationDuration 0 is not a ring-out', async () => {
     const id = new Types.ObjectId();

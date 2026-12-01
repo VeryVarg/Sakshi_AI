@@ -226,11 +226,14 @@ export class CallsService {
     // The next departure: after today's leaving time, the dry run shows tomorrow's call.
     const local = istNow(now);
     const dayKey = local.minuteOfDay > toMinuteOfDay(rider.leavingTime) ? shiftDayKey(local.dayKey, 1) : local.dayKey;
+    // Route weather takes the CALL day (a 23:50 call for a 00:20 departure is the day before).
+    const callDayKey =
+      rider.callTime && toMinuteOfDay(rider.leavingTime) < toMinuteOfDay(rider.callTime) ? shiftDayKey(dayKey, -1) : dayKey;
     const fetched = await this.forecasts.getForCall(rider.location, now);
     if (!fetched.ok) return { ok: false as const, reason: 'No forecast data: this would be a silent day', attempts: fetched.attempts };
     const advice = decideAdvice({ forecast: fetched.forecast, dayKey, leavingTime: rider.leavingTime, returnTime: rider.returnTime });
     if (advice.kind === 'no_data') return { ok: false as const, reason: 'No forecast for today: silent day' };
-    const route = await this.routeBody(rider, advice, dayKey, opts.overrides);
+    const route = await this.routeBody(rider, advice, callDayKey, opts.overrides);
     const composed = composeDailyScript({
       advice,
       language: rider.language,

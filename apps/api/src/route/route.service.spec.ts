@@ -20,12 +20,26 @@ function hours(day: string, special: Record<number, Partial<RouteHourWeather>> =
   return new Map(Array.from({ length: 24 }, (_, h) => [`${day}T${String(h).padStart(2, '0')}:00`, { ...calm, ...special[h] }] as const));
 }
 
-function make(opts: { routes?: () => Promise<unknown>; fetchPoints?: (pts: unknown[], budget?: unknown) => Promise<unknown>; stored?: FixedRoute | null } = {}) {
+function make(
+  opts: {
+    routes?: () => Promise<unknown>;
+    orsRoutes?: () => Promise<unknown>;
+    orsLocality?: () => Promise<string | null>;
+    fetchPoints?: (pts: unknown[], budget?: unknown) => Promise<unknown>;
+    stored?: FixedRoute | null;
+  } = {},
+) {
   let stored: FixedRoute | null = opts.stored ?? null;
   const mappls = {
     configured: true,
     routes: vi.fn(opts.routes ?? (async () => [straightRoute(40), straightRoute(35)])),
     locality: vi.fn(async () => 'Bellandur'),
+  };
+  // openrouteservice: down unless a test says otherwise.
+  const ors = {
+    configured: true,
+    routes: vi.fn(opts.orsRoutes ?? (async () => { throw new Error('openrouteservice driving-car HTTP 503: down'); })),
+    locality: vi.fn(opts.orsLocality ?? (async () => null)),
   };
   const weather = { fetchPoints: vi.fn(opts.fetchPoints ?? (async (pts: unknown[], _budget?: unknown) => pts.map(() => hours("2026-12-02")))) };
   const schedules = {
@@ -34,8 +48,8 @@ function make(opts: { routes?: () => Promise<unknown>; fetchPoints?: (pts: unkno
     findNeedingRoute: vi.fn(async () => [{ _id: new Types.ObjectId(), riderId: rider._id }]),
   };
   const riders = { flag: vi.fn(async () => undefined), getById: vi.fn(async () => rider) };
-  const service = new RouteService(mappls as never, weather as never, schedules as never, riders as never);
-  return { service, mappls, weather, schedules, riders, stored: () => stored };
+  const service = new RouteService(mappls as never, ors as never, weather as never, schedules as never, riders as never);
+  return { service, mappls, ors, weather, schedules, riders, stored: () => stored };
 }
 
 async function mapplsRoute() {
@@ -68,12 +82,42 @@ describe('fixing the route (once)', () => {
     expect(mappls.routes).toHaveBeenCalledTimes(1);
   });
 
-  it('Mappls down → approximate straight-line route (weather still works), retry scheduled, rider flagged', async () => {
+  it('Mappls down → openrouteservice road route; place names from ORS; Mappls retry scheduled', async () => {
+    const { service, ors, mappls, riders } = make({
+      routes: async () => { throw new Error('Mappls route_adv/biking HTTP 401: IP/Domain validation failed'); },
+      orsRoutes: async () => [straightRoute(38), straightRoute(33)],
+      orsLocality: async () => 'Agara',
+    });
+    const route = await service.fixRoute(rider, { now: NOW });
+    expect(route).toMatchObject({ status: 'ok', provider: 'ors', profile: 'openrouteservice/driving-car', durationSec: 33 * 60, mapplsAttempts: 1 });
+    expect(route?.error).toMatch(/^mappls: .*IP\/Domain/);
+    expect(route?.nextRetryAt?.toISOString()).toBe('2026-12-01T12:30:00.000Z');
+    // 33 min: samples at 0, 10, 20 and the destination (30 is within 3 min of it and dropped).
+    expect(route?.points.map((p) => [p.offsetMin, p.locality])).toEqual([[0, 'Koramangala'], [10, 'Agara'], [20, 'Agara'], [33, 'Marathahalli']]);
+    expect(ors.locality).toHaveBeenCalledTimes(2);
+    expect(mappls.locality).not.toHaveBeenCalled(); // Mappls is failing: ORS names first
+    expect(riders.flag).not.toHaveBeenCalled();
+  });
+
+  it('a Mappls retry that fails again keeps the ORS route (no new ORS call) and backs off; a working Mappls upgrades it', async () => {
+    const down = async () => { throw new Error('IP/Domain validation failed'); };
+    const orsRoute = await make({ routes: down, orsRoutes: async () => [straightRoute(33)] }).service.fixRoute(rider, { now: NOW });
+    const again = make({ routes: down, stored: orsRoute, orsRoutes: async () => [straightRoute(30)] });
+    const kept = await again.service.fixRoute(rider, { now: NOW });
+    expect(again.ors.routes).not.toHaveBeenCalled();
+    expect(kept).toMatchObject({ provider: 'ors', durationSec: 33 * 60, mapplsAttempts: 2 });
+    expect(kept?.nextRetryAt?.toISOString()).toBe('2026-12-01T13:00:00.000Z');
+    const upgraded = await make({ stored: kept }).service.fixRoute(rider, { now: NOW });
+    expect(upgraded).toMatchObject({ provider: 'mappls', mapplsAttempts: 0, nextRetryAt: null, error: null });
+  });
+
+  it('Mappls and ORS down → approximate straight-line route (weather still works), retry scheduled, rider flagged', async () => {
     const { service, riders, stored } = make({ routes: async () => { throw new Error('Mappls route_adv/biking HTTP 401: IP/Domain validation failed'); } });
     const route = await service.fixRoute(rider, { now: NOW });
-    expect(route).toMatchObject({ status: 'ok', provider: 'approximate', mapplsAttempts: 1, error: expect.stringContaining('IP/Domain') });
+    expect(route).toMatchObject({ status: 'ok', provider: 'approximate', mapplsAttempts: 1 });
+    expect(route?.error).toMatch(/^mappls: .*IP\/Domain.*; ors: .*503/);
     expect(route?.nextRetryAt?.toISOString()).toBe('2026-12-01T12:30:00.000Z');
-    // ~8.7 km × 1.3 at 22 km/h ≈ 31 min; via points have no name without Mappls.
+    // ~8.7 km × 1.3 at 22 km/h ≈ 31 min; via points have no name when no provider answers.
     expect(route?.durationSec).toBeGreaterThan(25 * 60);
     expect(route?.points[0].locality).toBe('Koramangala');
     expect(route?.points.at(-1)?.locality).toBe('Marathahalli');
@@ -113,6 +157,21 @@ describe('fixing the route (once)', () => {
     const { service, mappls } = make();
     expect(await service.repairRoutes(NOW)).toBe(1);
     expect(mappls.routes).toHaveBeenCalledTimes(1);
+  });
+
+  it('repair job runs without Mappls too (ORS / straight line for a missing route)', async () => {
+    const { service, mappls, stored } = make({ orsRoutes: async () => [straightRoute(33)] });
+    mappls.configured = false;
+    mappls.routes.mockRejectedValue(new Error('Mappls is not configured'));
+    await service.repairRoutes(NOW);
+    expect(stored()?.provider).toBe('ors');
+  });
+
+  it('a v1 route without its ends (e.g. failed under v1) is stale: re-fixed, never stuck', async () => {
+    const v1 = { ...(await mapplsRoute()), status: 'failed' as const, points: [], from: undefined, to: undefined } as unknown as FixedRoute;
+    const { service, mappls } = make({ stored: v1 });
+    expect(await service.prepare(rider, v1, '2026-12-02')).toEqual({ ok: false, reason: 'route_stale' });
+    await vi.waitFor(() => expect(mappls.routes).toHaveBeenCalled());
   });
 });
 

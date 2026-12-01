@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { fetchWithRetry, UpstreamError } from '../common/http.js';
+import { fetchWithRetry, redactUpstream, UpstreamError } from '../common/http.js';
 
 const MAPPLS_TOKEN_URL = 'https://outpost.mappls.com/api/security/oauth/token';
 const MAPPLS_REV_GEOCODE_URL = 'https://search.mappls.com/search/address/rev-geocode';
@@ -92,10 +92,15 @@ export class MapplsAuth implements OnApplicationBootstrap {
       return fetchWithRetry(u, { headers }, { timeoutMs: opts.timeoutMs, retries: opts.retries ?? 1 });
     };
     try {
-      return await attempt(false);
+      try {
+        return await attempt(false);
+      } catch (err) {
+        if (this.mode === 'oauth' && err instanceof UpstreamError && err.status === 401) return await attempt(true);
+        throw err;
+      }
     } catch (err) {
-      if (this.mode === 'oauth' && err instanceof UpstreamError && err.status === 401) return attempt(true);
-      throw err;
+      // Mappls echoes a rejected token in its error ("Token was not recognised : <key>").
+      throw redactUpstream(err, [this.staticKey, this.clientSecret, this.token?.value]);
     }
   }
 
@@ -115,6 +120,8 @@ export class MapplsAuth implements OnApplicationBootstrap {
         const ttlMs = Math.max(60_000, (Number(json.expires_in) || 3600) * 1000 - RENEW_EARLY_MS);
         this.token = { value: json.access_token, type: json.token_type || 'bearer', expiresAt: Date.now() + ttlMs };
         return this.token;
+      } catch (err) {
+        throw redactUpstream(err, [this.clientId, this.clientSecret]);
       } finally {
         this.pending = null;
       }

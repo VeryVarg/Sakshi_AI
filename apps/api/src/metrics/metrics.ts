@@ -172,6 +172,7 @@ export function computeMetrics(riders: MetricsRider[], logs: MetricsLog[], today
     routeWeather: {
       calls: routed.length,
       usedMapplsRoute: routed.filter((l) => l.route!.used && l.route!.provider === 'mappls').length,
+      usedOrsRoute: routed.filter((l) => l.route!.used && l.route!.provider === 'ors').length,
       usedApproximateRoute: routed.filter((l) => l.route!.used && l.route!.provider === 'approximate').length,
       fellBackToLocation: routed.filter((l) => !l.route!.used).length,
       fallbackReasons,

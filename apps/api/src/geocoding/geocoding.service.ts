@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { fetchWithRetry, UpstreamError } from '../common/http.js';
 import { MapplsAuth, mapplsReason } from './mappls-auth.js';
+import { OrsClient } from './ors.client.js';
 
 export interface GeocodedLocation {
   /** Short read-back label: "Andheri East, Mumbai". */
@@ -12,7 +13,7 @@ export interface GeocodedLocation {
   longitude: number;
   city: string | null;
   /** Who resolved the name and who supplied the coordinates. */
-  source?: 'mappls' | 'mappls+open-meteo' | 'open-meteo';
+  source?: 'mappls' | 'mappls+open-meteo' | 'ors' | 'open-meteo';
 }
 
 /** Mappls Geocoding API result (copResults item). Field names as documented. */
@@ -184,7 +185,10 @@ export class GeocodingService implements OnModuleInit {
   /** Riders in one pilot city repeat the same areas: cache resolved places for 24 h. */
   private readonly cache = new Map<string, { value: GeocodedLocation; expiresAt: number }>();
 
-  constructor(private readonly mappls: MapplsAuth) {}
+  constructor(
+    private readonly mappls: MapplsAuth,
+    private readonly ors: OrsClient,
+  ) {}
 
   onModuleInit() {
     if (!this.mappls.configured) {
@@ -201,7 +205,12 @@ export class GeocodingService implements OnModuleInit {
     if (hit && hit.expiresAt > Date.now()) return hit.value;
 
     let result: GeocodedLocation | null = null;
+    // Mappls first; openrouteservice wherever Mappls fails; Open-Meteo's place list last.
     if (this.mappls.configured) result = await this.mapplsGeocode(place, cityHint ?? null);
+    if (!result && this.ors.configured) {
+      const bias = cityHint ? await this.cityBiasPoint(cityHint) : null;
+      result = await this.ors.geocode(place, cityHint ?? null, bias);
+    }
     result ??= await this.fallbackGeocode(place, cityHint);
     if (result) {
       this.cache.set(key, { value: result, expiresAt: Date.now() + 24 * 3_600_000 });

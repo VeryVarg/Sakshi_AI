@@ -6,6 +6,7 @@ import type { RiderLocation } from '../riders/schemas/rider.schema.js';
 import { SchedulesService } from '../schedules/schedules.service.js';
 import { OpenMeteoProvider } from '../weather/open-meteo.provider.js';
 import { MapplsRouteClient } from './mappls-route.client.js';
+import { OrsClient, ORS_PROFILE } from '../geocoding/ors.client.js';
 import { ROUTE_CONFIG, type Issue, type RouteConfig } from './route.config.js';
 import { approximateRoute, fastestRoute, haversineM, samplePoints, timedVertices, type MapplsRoute } from './route-sampler.js';
 import { combineHours, departureDayKey, forecastHourFor, harshIssues, mergeSegments, spokenSegments } from './route-weather.js';
@@ -61,9 +62,10 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 /**
  * v1 route weather. The route is fixed ONCE (at opt-in, or when the rider's
  * start or destination changes), never daily, and is never mentioned to the
- * rider. Mappls gives the two-wheeler road route; while Mappls is unavailable
- * a straight-line approximation keeps route weather working (weather is
- * Open-Meteo either way) and a repair job upgrades it later. Before each daily
+ * rider. Mappls gives the two-wheeler road route; wherever Mappls fails,
+ * openrouteservice gives a road route, and failing both a straight-line
+ * approximation keeps route weather working (weather is Open-Meteo either
+ * way). A repair job retries Mappls later. Before each daily
  * call, one Open-Meteo request fetches every point's hourly weather. Any
  * problem returns a reason and the call falls back to location-only advice.
  */
@@ -74,15 +76,19 @@ export class RouteService {
 
   constructor(
     private readonly mappls: MapplsRouteClient,
+    private readonly ors: OrsClient,
     private readonly weather: OpenMeteoProvider,
     private readonly schedules: SchedulesService,
     private readonly riders: RidersService,
   ) {}
 
   /**
-   * Fixes and stores the rider's route. Never throws. A no-op when a Mappls
-   * route for the same start and destination exists (unless `force`). A
-   * failed attempt never replaces a working Mappls route for the same ends.
+   * Fixes and stores the rider's route. Never throws. Provider chain: Mappls
+   * (two-wheeler road route) → openrouteservice (road route) wherever Mappls
+   * fails → straight-line approximation. A no-op when a Mappls route for the
+   * same start and destination exists (unless `force`). A failed attempt never
+   * replaces a working route for the same ends: a Mappls retry that fails keeps
+   * the ORS route and only schedules the next retry.
    */
   async fixRoute(rider: RouteRider, opts: { force?: boolean; now?: Date } = {}): Promise<FixedRoute | null> {
     if (!rider.location || !rider.destination) return null;
@@ -93,8 +99,8 @@ export class RouteService {
     const office = rider.destination;
     const existing = (await this.schedules.findByRider(rider._id).catch(() => null))?.route ?? null;
     const sameEnds = Boolean(existing && near(existing.from, home, cfg) && near(existing.to, office, cfg));
-    const goodExisting = sameEnds && existing?.status === 'ok' && existing.provider === 'mappls';
-    if (goodExisting && !opts.force) return existing;
+    const working = sameEnds && existing?.status === 'ok' ? existing : null;
+    if (working?.provider === 'mappls' && !opts.force) return working;
 
     this.logger.log(
       `Fixing route for ${who}: home "${home.formattedAddress}" (${home.latitude},${home.longitude}) → office "${office.formattedAddress}" (${office.latitude},${office.longitude})`,
@@ -108,66 +114,109 @@ export class RouteService {
       computedAt: now,
     };
 
-    let route: FixedRoute;
+    // 1. Mappls.
+    let mapplsError: string;
     try {
       const best = fastestRoute(await this.mappls.routes(home, office));
       if (!best) throw new Error('Mappls returned no route with a duration');
-      const sized = this.checkSize(best);
-      if (sized) {
-        route = { ...base, ...this.failed(sized), provider: 'mappls', profile: this.mapplsProfile(), mapplsAttempts: 0, nextRetryAt: null };
-        this.logger.error(`Route for ${who} not used: ${sized}`);
-      } else {
-        const points = await this.withLocalities(samplePoints(timedVertices(best, 5), cfg), home, office, true);
-        route = {
-          ...base,
-          status: 'ok',
-          provider: 'mappls',
-          profile: this.mapplsProfile(),
-          encodedPolyline: best.geometry ?? null,
-          durationSec: Math.round(best.duration),
-          distanceMeters: Math.round(best.distance),
-          points,
-          mapplsAttempts: 0,
-          nextRetryAt: null,
-          error: null,
-        };
-        this.logger.log(`Route fixed for ${who} (Mappls): ${this.describe(route)}`);
-      }
+      const route = await this.build(best, 'mappls', base, home, office, { mapplsAttempts: 0, nextRetryAt: null, error: null });
+      this.logger.log(`Route fixed for ${who} (Mappls): ${this.describe(route)}`);
+      return this.store(rider, route, who);
     } catch (err) {
-      const reason = err instanceof Error ? err.message.slice(0, 300) : 'route failed';
-      if (goodExisting) {
-        this.logger.warn(`Route re-fix for ${who} failed (${reason}); keeping the existing Mappls route`);
-        return existing;
-      }
-      const attempts = (sameEnds && existing ? existing.mapplsAttempts ?? 0 : 0) + 1;
-      const retryMin = Math.min(cfg.repair.firstRetryMin * 2 ** (attempts - 1), cfg.repair.maxRetryMin);
-      const nextRetryAt = new Date(now.getTime() + retryMin * 60_000);
-      const approx = approximateRoute(home, office, cfg);
-      const sized = this.checkSize(approx);
-      if (sized) {
-        route = { ...base, ...this.failed(`${reason}; ${sized}`), provider: 'approximate', profile: 'straight-line', mapplsAttempts: attempts, nextRetryAt: null };
-      } else {
-        route = {
-          ...base,
-          status: 'ok',
-          provider: 'approximate',
-          profile: `straight-line (${cfg.approximate.speedKmh} km/h × ${cfg.approximate.roadFactor})`,
-          encodedPolyline: approx.geometry ?? null,
-          durationSec: Math.round(approx.duration),
-          distanceMeters: Math.round(approx.distance),
-          points: await this.withLocalities(samplePoints(timedVertices(approx, 5), cfg), home, office, false),
-          mapplsAttempts: attempts,
-          nextRetryAt,
-          error: reason,
-        };
-      }
-      this.logger.error(
-        `Mappls route failed for ${who} (home "${home.formattedAddress}" → office "${office.formattedAddress}"): ${reason}. ` +
-          `Using an approximate straight-line route (${this.describe(route)}); Mappls retry #${attempts + 1} after ${nextRetryAt.toISOString()}`,
-      );
-      await this.riders.flag(rider._id, 'route_approximate').catch(() => undefined);
+      mapplsError = err instanceof Error ? err.message.slice(0, 300) : 'Mappls route failed';
+    }
+    if (working?.provider === 'mappls') {
+      this.logger.warn(`Route re-fix for ${who} failed (${mapplsError}); keeping the existing Mappls route`);
+      return working;
+    }
+    const mapplsAttempts = (sameEnds && existing ? (existing.mapplsAttempts ?? 0) : 0) + 1;
+    const nextRetryAt = new Date(now.getTime() + Math.min(cfg.repair.firstRetryMin * 2 ** (mapplsAttempts - 1), cfg.repair.maxRetryMin) * 60_000);
+    const retry = { mapplsAttempts, nextRetryAt, error: `mappls: ${mapplsError}` };
+    const retryNote = `Mappls retry #${mapplsAttempts + 1} after ${nextRetryAt.toISOString()}`;
+
+    // A working openrouteservice route for the same ends stays; only the next Mappls retry moves.
+    if (working?.provider === 'ors' && !opts.force) {
+      this.logger.warn(`Mappls still failing for ${who} (${mapplsError}); keeping the openrouteservice route. ${retryNote}`);
+      return this.store(rider, { ...working, ...retry, computedAt: now }, who);
     }
 
+    // 2. openrouteservice, wherever Mappls fails.
+    let orsError = 'OPENROUTESERVICE_API_KEY is not set';
+    if (this.ors.configured) {
+      try {
+        const best = fastestRoute(await this.ors.routes(home, office));
+        if (!best) throw new Error('openrouteservice returned no route with a duration');
+        const route = await this.build(best, 'ors', base, home, office, retry);
+        this.logger.error(
+          `Mappls route failed for ${who} (home "${home.formattedAddress}" → office "${office.formattedAddress}"): ${mapplsError}. ` +
+            `Using the openrouteservice route (${this.describe(route)}); ${retryNote}`,
+        );
+        return this.store(rider, route, who);
+      } catch (err) {
+        orsError = err instanceof Error ? err.message.slice(0, 300) : 'openrouteservice route failed';
+      }
+    }
+
+    // 3. Straight line: weather along it still comes from Open-Meteo.
+    const route = await this.build(approximateRoute(home, office, cfg), 'approximate', base, home, office, {
+      ...retry,
+      error: `mappls: ${mapplsError}; ors: ${orsError}`,
+    });
+    this.logger.error(
+      `No road route for ${who} (home "${home.formattedAddress}" → office "${office.formattedAddress}"): mappls: ${mapplsError}; ors: ${orsError}. ` +
+        `Using an approximate straight-line route (${this.describe(route)}); ${retryNote}`,
+    );
+    await this.riders.flag(rider._id, 'route_approximate').catch(() => undefined);
+    return this.store(rider, route, who);
+  }
+
+  /**
+   * A stored route from a provider route: sampled, size-checked, with place
+   * names. A road route over `maxRouteMin` means a mis-heard destination and
+   * is not retried until the destination changes; an over-long straight-line
+   * estimate keeps its retry (the real road route may be shorter).
+   */
+  private async build(
+    r: MapplsRoute,
+    provider: FixedRoute['provider'],
+    base: Pick<FixedRoute, 'from' | 'to' | 'polylinePrecision' | 'departureTime' | 'sampleIntervalMin' | 'computedAt'>,
+    home: RiderLocation,
+    office: RiderLocation,
+    retry: Pick<FixedRoute, 'mapplsAttempts' | 'nextRetryAt' | 'error'>,
+  ): Promise<FixedRoute> {
+    const cfg = this.cfg;
+    const profile =
+      provider === 'mappls'
+        ? this.mapplsProfile()
+        : provider === 'ors'
+          ? `openrouteservice/${ORS_PROFILE}`
+          : `straight-line (${cfg.approximate.speedKmh} km/h × ${cfg.approximate.roadFactor})`;
+    const tooLong = this.checkSize(r);
+    if (tooLong) {
+      return {
+        ...base,
+        ...retry,
+        ...this.failed(retry.error ? `${retry.error}; ${tooLong}` : tooLong),
+        provider,
+        profile,
+        nextRetryAt: provider === 'approximate' ? retry.nextRetryAt : null,
+      };
+    }
+    const order: Array<'mappls' | 'ors'> = provider === 'mappls' ? ['mappls', 'ors'] : ['ors'];
+    return {
+      ...base,
+      ...retry,
+      status: 'ok',
+      provider,
+      profile,
+      encodedPolyline: r.geometry ?? null,
+      durationSec: Math.round(r.duration),
+      distanceMeters: Math.round(r.distance),
+      points: await this.withLocalities(samplePoints(timedVertices(r, 5), cfg), home, office, order),
+    };
+  }
+
+  private async store(rider: RouteRider, route: FixedRoute, who: string): Promise<FixedRoute> {
     const stored = await this.schedules.setRoute(rider._id, route).catch((err: unknown) => {
       this.logger.error(`Could not store route for ${who}: ${err instanceof Error ? err.message : err}`);
       return false;
@@ -187,7 +236,6 @@ export class RouteService {
    * dispatcher every `repair.everyMin`.
    */
   async repairRoutes(now: Date = new Date()): Promise<number> {
-    if (!this.mappls.configured) return 0;
     const due = await this.schedules.findNeedingRoute(now, this.cfg.repair.batch);
     let repaired = 0;
     for (const s of due) {
@@ -216,12 +264,12 @@ export class RouteService {
   ): Promise<RoutePrepResult> {
     if (!rider.destination || !rider.location) return { ok: false, reason: 'no_destination' };
     if (!route) return { ok: false, reason: 'no_route' };
-    if (route.status !== 'ok' || !route.points?.length) return { ok: false, reason: `route_${route.status}${route.error ? `: ${route.error}` : ''}` };
+    // Checked before the status: a corrected start or destination must re-fix even a failed route.
     if (!near(route.from, rider.location, this.cfg) || !near(route.to, rider.destination, this.cfg)) {
-      // Start or destination changed since the route was fixed: use location-only today and re-fix.
       this.fixRouteInBackground(rider);
       return { ok: false, reason: 'route_stale' };
     }
+    if (route.status !== 'ok' || !route.points?.length) return { ok: false, reason: `route_${route.status}${route.error ? `: ${route.error}` : ''}` };
     if (!rider.leavingTime) return { ok: false, reason: 'no_leaving_time' };
 
     const departureDay = departureDayKey(callDayKey, rider.callTime, rider.leavingTime);
@@ -281,13 +329,23 @@ export class RouteService {
     return { status: 'failed' as const, encodedPolyline: null, durationSec: null, distanceMeters: null, points: [], error };
   }
 
-  /** Start/destination use the names the rider confirmed; via points use Mappls reverse geocoding (bounded). */
-  private async withLocalities(points: RoutePoint[], home: RiderLocation, office: RiderLocation, useMappls: boolean): Promise<RoutePoint[]> {
+  /**
+   * Start/destination use the names the rider confirmed; via points are
+   * reverse-geocoded by the providers in `order` (the next one wherever the
+   * previous has no name), with bounded concurrency.
+   */
+  private async withLocalities(points: RoutePoint[], home: RiderLocation, office: RiderLocation, order: Array<'mappls' | 'ors'>): Promise<RoutePoint[]> {
     const capped = points.length > this.cfg.maxPoints ? thin(points, this.cfg.maxPoints) : points;
+    const lookup = async (p: RoutePoint) => {
+      for (const source of order) {
+        const name = source === 'mappls' ? await this.mappls.locality(p) : await this.ors.locality(p);
+        if (name) return name;
+      }
+      return null;
+    };
     return mapLimit(capped, this.cfg.reverseGeocodeConcurrency, async (p) => ({
       ...p,
-      locality:
-        p.kind === 'start' ? areaOf(home) : p.kind === 'destination' ? areaOf(office) : useMappls ? await this.mappls.locality(p) : null,
+      locality: p.kind === 'start' ? areaOf(home) : p.kind === 'destination' ? areaOf(office) : await lookup(p),
     }));
   }
 

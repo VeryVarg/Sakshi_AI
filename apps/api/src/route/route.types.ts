@@ -15,8 +15,8 @@ export interface RoutePoint {
 /** The rider's route, fixed once at set-up and stored on the schedule. */
 export interface FixedRoute {
   status: 'ok' | 'failed';
-  /** mappls: the road route. approximate: straight line while Mappls is unavailable (repaired later). */
-  provider: 'mappls' | 'approximate';
+  /** mappls: two-wheeler road route. ors: openrouteservice road route (Mappls failed). approximate: straight line (both failed). */
+  provider: 'mappls' | 'ors' | 'approximate';
   /** Home and office coordinates the route was built for; a mismatch means the route is stale. */
   from: { latitude: number; longitude: number } | null;
   to: { latitude: number; longitude: number } | null;

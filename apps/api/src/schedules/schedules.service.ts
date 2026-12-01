@@ -164,7 +164,13 @@ export class SchedulesService implements OnApplicationBootstrap {
       .find({
         status: 'active',
         destination: { $ne: null },
-        $or: [{ route: null }, { 'route.provider': { $ne: 'mappls' }, 'route.nextRetryAt': { $lte: now } }, { 'route.status': 'failed', 'route.nextRetryAt': { $lte: now } }],
+        $or: [
+          // Never fixed (e.g. a restart right after opt-in), or a v1 route without its ends.
+          { route: null },
+          { 'route.from': { $exists: false } },
+          // Not a Mappls route yet (ORS / approximate / failed estimate) and its Mappls retry is due.
+          { 'route.provider': { $ne: 'mappls' }, 'route.nextRetryAt': { $lte: now } },
+        ],
       })
       .limit(limit)
       .lean()

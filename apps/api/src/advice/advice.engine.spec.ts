@@ -76,6 +76,22 @@ describe('decideAdvice', () => {
     expect(a.rideOutRain).toMatchObject({ startHour: 10, endHour: 11 });
   });
 
+  it('afternoon departure with no return window: no jacket from the 00:00 temperature (review round 3)', () => {
+    const a = decideAdvice({ forecast: forecast({ 0: { apparentTemperatureC: 8 } }, { apparentTemperatureC: 24 }), dayKey: DAY, leavingTime: '16:00' });
+    expect(a.wearJacket).toBe('none');
+    expect(a.isNonTrivial).toBe(false);
+  });
+
+  it('rain from 23:00 to 24:00 (labelled next day 00:00) is seen; today\'s 00:00 label (yesterday 23-24) is not', () => {
+    const f = forecast({ 0: { precipitationMm: 9, precipitationProbability: 95 } });
+    f.hourly.push({ ...f.hourly[1], time: '2026-12-02T00:00', precipitationMm: 6, precipitationProbability: 90 });
+    const night = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30', returnTime: '23:00' });
+    expect(night.returnRain).toMatchObject({ startHour: 23, endHour: 24 });
+    // A 00:15 departure must not read yesterday's 23-24 rain ("between 12 and 12").
+    const early = decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '00:15' });
+    expect(early.rideOutRain).toBeNull();
+  });
+
   it('uses a volunteered return time instead of the default window', () => {
     const f = forecast({ 16: { precipitationProbability: 80, precipitationMm: 3 } });
     expect(decideAdvice({ forecast: f, dayKey: DAY, leavingTime: '08:30' }).kind).toBe('clear');

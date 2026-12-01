@@ -65,6 +65,7 @@ describe('Sakshi API (e2e, no database)', () => {
     const { SarvamService } = await import('../src/sarvam/sarvam.service.js');
     const { GeocodingService } = await import('../src/geocoding/geocoding.service.js');
     const { MapplsAuth } = await import('../src/geocoding/mappls-auth.js');
+    const { OrsClient } = await import('../src/geocoding/ors.client.js');
     const { Rider } = await import('../src/riders/schemas/rider.schema.js');
     const { ConsentRecord } = await import('../src/riders/schemas/consent.schema.js');
     const { CallLog } = await import('../src/calls/call-log.schema.js');
@@ -81,6 +82,7 @@ describe('Sakshi API (e2e, no database)', () => {
         { provide: SarvamService, useValue: { synthesize: async () => Buffer.from(''), transcribe: async () => ({ text: '', languageCode: null, ms: 0 }), prewarm: async () => 0, isCached: () => false, voice: {} } },
         { provide: GeocodingService, useValue: { geocode: async () => null } },
         MapplsAuth,
+        OrsClient,
         { provide: getConnectionToken(), useValue: { db: { admin: () => ({ ping: async () => ({}) }) } } },
         ...[Rider, ConsentRecord, CallLog, ForecastCache, Schedule, Conversation].map((m) => ({ provide: getModelToken(m.name), useValue: emptyModel() })),
       ],

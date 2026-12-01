@@ -23,6 +23,7 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private lastRouteRepair = 0;
+  private repairing = false;
   private readonly enabled: boolean;
   private readonly intervalMs: number;
   private readonly graceMinutes: number;
@@ -60,11 +61,7 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
     try {
       await this.prefetch(now).catch((err) => this.logger.error(`Prefetch failed: ${err}`));
       const counts = await this.dispatch(now);
-      // After dialing, so route repair never delays a call.
-      if (now.getTime() - this.lastRouteRepair >= ROUTE_CONFIG.repair.everyMin * 60_000) {
-        this.lastRouteRepair = now.getTime();
-        await this.routes.repairRoutes(now).catch((err) => this.logger.error(`Route repair failed: ${err}`));
-      }
+      this.maybeRepairRoutes(now);
       return counts;
     } catch (err) {
       this.logger.error(`Dispatch tick failed: ${err instanceof Error ? err.stack : err}`);
@@ -72,6 +69,22 @@ export class DispatcherService implements OnApplicationBootstrap, OnModuleDestro
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * Route repair runs detached with its own in-flight guard: Mappls/ORS calls
+   * (up to ~30 s per route) must never hold up the next 30 s dispatch tick.
+   */
+  private maybeRepairRoutes(now: Date) {
+    if (this.repairing || now.getTime() - this.lastRouteRepair < ROUTE_CONFIG.repair.everyMin * 60_000) return;
+    this.lastRouteRepair = now.getTime();
+    this.repairing = true;
+    void this.routes
+      .repairRoutes(now)
+      .catch((err: unknown) => this.logger.error(`Route repair failed: ${err instanceof Error ? err.message : err}`))
+      .finally(() => {
+        this.repairing = false;
+      });
   }
 
   private async dispatch(now: Date) {
