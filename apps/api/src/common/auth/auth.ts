@@ -22,6 +22,9 @@ export type AuthScope = 'admin' | 'voice' | 'exotel' | 'public';
 const AUTH_SCOPE = 'authScope';
 export const Auth = (scope: AuthScope) => SetMetadata(AUTH_SCOPE, scope);
 
+/** The request after auth: `authCredential` is the secret that was actually accepted. */
+export type AuthedRequest = Request & { authCredential?: string };
+
 /** Constant-time comparison that does not leak length. */
 export function secretsMatch(provided: string | undefined, expected: string): boolean {
   if (!provided || !expected) return false;
@@ -42,7 +45,7 @@ export class AuthGuard implements CanActivate {
       this.reflector.getAllAndOverride<AuthScope | undefined>(AUTH_SCOPE, [ctx.getHandler(), ctx.getClass()]) ?? 'admin';
     if (scope === 'public') return true;
 
-    const req = ctx.switchToHttp().getRequest<Request>();
+    const req = ctx.switchToHttp().getRequest<AuthedRequest>();
     let provided: string | undefined;
     let expected: string;
 
@@ -56,6 +59,7 @@ export class AuthGuard implements CanActivate {
     }
 
     if (!secretsMatch(provided, expected)) throw new UnauthorizedException();
+    req.authCredential = provided;
     return true;
   }
 }

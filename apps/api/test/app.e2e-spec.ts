@@ -176,4 +176,12 @@ describe('Sakshi API (e2e, no database)', () => {
       expect(res.status).toBe(404);
     }
   });
+
+  // Keep last: it uses up the admin key's window.
+  it('returns 429 once the admin key exceeds its limit', async () => {
+    const call = () => request(app.getHttpServer()).get('/admin/riders').set('Authorization', `Bearer ${ADMIN}`);
+    let status = 200;
+    for (let i = 0; i <= 600 && status !== 429; i++) status = (await call()).status;
+    expect(status).toBe(429);
+  });
 });
