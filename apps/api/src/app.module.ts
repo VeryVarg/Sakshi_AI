@@ -24,6 +24,7 @@ import { ScriptPhraser } from './script/script-phraser.js';
 import { ChainDiagnosticsService } from './diagnostics/chain-diagnostics.service.js';
 import { VoicePrewarmService } from './sarvam/voice-prewarm.service.js';
 import { ConnectionWarmer } from './common/connection-warmer.js';
+import { CredentialRateLimitGuard, IpRateLimitGuard } from './common/rate-limit/rate-limit.guard.js';
 import { RidersService } from './riders/riders.service.js';
 import { ConsentRecord, ConsentRecordSchema } from './riders/schemas/consent.schema.js';
 import { Rider, RiderSchema } from './riders/schemas/rider.schema.js';
@@ -42,7 +43,10 @@ import { OpenMeteoProvider } from './weather/open-meteo.provider.js';
 /** Exported so the e2e test boots exactly the same wiring with mocked models. */
 export const APP_CONTROLLERS = [AppController, AdminController, TelephonyController, VoiceController];
 export const APP_PROVIDERS = [
+  // Guard order matters: the IP cap runs before auth, the token/session cap after it.
+  { provide: APP_GUARD, useClass: IpRateLimitGuard },
   { provide: APP_GUARD, useClass: AuthGuard },
+  { provide: APP_GUARD, useClass: CredentialRateLimitGuard },
   AppService,
   RidersService,
   SchedulesService,
